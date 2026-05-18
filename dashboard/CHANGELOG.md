@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/cognizhi/ai-heeczer/compare/dashboard-v0.5.0...dashboard-v0.6.0) (2026-05-18)
+
+
+### Features
+
+* add local SDK test stacks ([af53ae9](https://github.com/cognizhi/ai-heeczer/commit/af53ae9b85a18445b7f8d00f5f46f90fef436987))
+* wrap up phase 2 ([1437ddb](https://github.com/cognizhi/ai-heeczer/commit/1437ddb6bf0185a6efc09f853b3d69c341d2f16d))
+
 ## [0.5.0](https://github.com/cognizhi/ai-heeczer/compare/dashboard-v0.4.0...dashboard-v0.5.0) (2026-04-27)
 
 
