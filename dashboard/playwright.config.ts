@@ -18,8 +18,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "PORT=43110 node scripts/start-standalone.js",
+    command:
+      "HEECZER_DASHBOARD_ROLE=admin PORT=43110 node scripts/start-standalone.js",
     url: "http://localhost:43110",
-    reuseExistingServer: !process.env["CI"],
+    reuseExistingServer: false,
   },
 });

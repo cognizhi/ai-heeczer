@@ -19,6 +19,11 @@ export default async function OverviewPage() {
           <strong>labor-equivalent estimates</strong> (PRD §21.3).
         </p>
       </section>
+      {data.source === "fallback" && (
+        <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          Offline fixture data is showing because ingest is not reachable.
+        </p>
+      )}
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard

@@ -1,0 +1,48 @@
+{
+  "provider": "gemini",
+  "payload": {
+    "id": "chatcmpl-gemini-local-stack",
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "I will review the compliance decision and flag the risk boundaries."
+            }
+          ],
+          "tool_calls": [
+            {
+              "id": "call_document_reader",
+              "type": "function",
+              "function": {
+                "name": "document_reader",
+                "arguments": "{\"input\":\"policy packet\"}"
+              }
+            },
+            {
+              "id": "call_risk_checker",
+              "type": "function",
+              "function": {
+                "name": "risk_checker",
+                "arguments": "{\"input\":\"regulated decision\"}"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 1280,
+      "completion_tokens": 256,
+      "total_tokens": 1536
+    }
+  },
+  "expected": {
+    "text": "I will review the compliance decision and flag the risk boundaries.",
+    "tool_names": ["document_reader", "risk_checker"],
+    "prompt_tokens": 1280,
+    "completion_tokens": 256
+  }
+}

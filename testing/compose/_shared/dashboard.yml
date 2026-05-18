@@ -7,7 +7,10 @@ services:
       heeczer-ingest:
         condition: service_healthy
     environment:
+      HEECZER_INGEST_URL: http://heeczer-ingest:8080
       NEXT_PUBLIC_INGEST_URL: http://127.0.0.1:${HEECZER_INGEST_PORT}
-      HEECZER_DASHBOARD_ROLE: analyst
+      HEECZER_DASHBOARD_WORKSPACE_ID: ${HEECZER_DASHBOARD_WORKSPACE_ID}
+      HEECZER_DASHBOARD_ALLOW_FIXTURES: "false"
+      HEECZER_DASHBOARD_ROLE: ${HEECZER_DASHBOARD_ROLE:-admin}
     ports:
       - "127.0.0.1:${HEECZER_DASHBOARD_PORT}:3000"

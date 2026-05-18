@@ -11,7 +11,9 @@ The repo hosts Rust core, five language SDKs, ingestion service, dashboard, exam
 ## Decision
 
 - **Cargo workspaces** for all Rust crates under `core/`, `bindings/*`, and `server/`.
-- **pnpm workspaces** for JS/TS packages and the dashboard under `bindings/node/` and `dashboard/`.
+- **pnpm** for the JS/TS SDK package and **npm** for the dashboard package.
+  The dashboard owns `dashboard/package-lock.json` and its CI/E2E flow uses
+  `npm ci`, `npm run build`, and `npm run test:e2e`.
 - **uv + hatch** for the Python binding and Python examples.
 - **Go modules** per binding with a top-level `go.work` for local development.
 - **Maven** for the Java binding.

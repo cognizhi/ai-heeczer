@@ -1,0 +1,51 @@
+{
+  "provider": "openrouter",
+  "payload": {
+    "id": "gen-openrouter-local-stack",
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "content": "I will inspect the CI failure and prepare a minimal patch.",
+          "tool_calls": [
+            {
+              "id": "call_web_search",
+              "type": "function",
+              "function": {
+                "name": "web_search",
+                "arguments": "{\"input\":\"latest CI failure logs\"}"
+              }
+            },
+            {
+              "id": "call_diff_generator",
+              "type": "function",
+              "function": {
+                "name": "diff_generator",
+                "arguments": "{\"input\":\"minimal patch\"}"
+              }
+            },
+            {
+              "id": "call_web_search_again",
+              "type": "function",
+              "function": {
+                "name": "web_search",
+                "arguments": "{\"input\":\"CI failure known issue follow-up\"}"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 734,
+      "completion_tokens": 192,
+      "total_tokens": 926
+    }
+  },
+  "expected": {
+    "text": "I will inspect the CI failure and prepare a minimal patch.",
+    "tool_names": ["web_search", "diff_generator", "web_search"],
+    "prompt_tokens": 734,
+    "completion_tokens": 192
+  }
+}

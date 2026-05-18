@@ -32,3 +32,7 @@ export async function getDashboardSession(): Promise<DashboardSession> {
 export function canAdmin(role: DashboardRole): boolean {
   return role === "admin" || role === "owner";
 }
+
+export function canOperate(role: DashboardRole): boolean {
+  return role === "analyst" || canAdmin(role);
+}

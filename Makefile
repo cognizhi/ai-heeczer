@@ -74,8 +74,8 @@ migration-test: ## storage migration tests on every supported backend
 	cargo test -p heeczer-storage
 
 .PHONY: ui-test
-ui-test: ## dashboard end-to-end tests (lands with plan 0010)
-	@echo "ui-test: lands with plan 0010 dashboard"
+ui-test: ## dashboard production build and Playwright end-to-end tests
+	cd dashboard && npm run build && npm run test:e2e
 
 .PHONY: benchmark-smoke
 benchmark-smoke: ## smoke-run criterion benchmarks (PRD §29)

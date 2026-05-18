@@ -41,7 +41,7 @@ Toolchains we pin:
 - Node.js (see `.nvmrc`)
 - Python (see `.python-version`)
 - Go (see `go.mod`)
-- Java JDK 22+ (see `pom.xml` properties)
+- Java JDK 21+ for HTTP/client builds; JDK 22+ for native FFM mode (see `pom.xml` properties)
 - Docker (latest stable)
 
 ---
@@ -105,7 +105,7 @@ See PRD §35 for the canonical structure. Key directories:
 | TypeScript | `prettier`           | `eslint`                                                   | Strict mode; no `any` without justification             |
 | Python     | `ruff format`        | `ruff check`, `mypy --strict`                              | abi3 wheels for the SDK                                 |
 | Go         | `gofmt`              | `golangci-lint`                                            | `go vet ./...` clean                                    |
-| Java       | `google-java-format` | `checkstyle`, `spotbugs`                                   | JDK 22+                                                 |
+| Java       | `google-java-format` | `checkstyle`, `spotbugs`                                   | JDK 21+; JDK 22+ for native FFM mode                    |
 | SQL        | `sqlfluff`           | —                                                          | Portable subset; dialect-specific files where divergent |
 | Markdown   | `prettier`           | `markdownlint`                                             | Sentence-case headings                                  |
 

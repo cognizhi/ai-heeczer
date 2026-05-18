@@ -17,6 +17,15 @@ make start-test-js
 make smoke-test-js
 ```
 
+On success, `make start-test-<sdk>` prints the bound localhost URLs and ports
+for that stack's chat UI, chat API, ingest service, and dashboard.
+The dashboard container defaults to the local `admin` role so `/admin`,
+`/queue`, re-score, and test orchestration can be exercised immediately; set
+`HEECZER_DASHBOARD_ROLE=viewer` or `analyst` before `make start-test-<sdk>` to
+check lower-privilege states. Browser actions go through dashboard-owned
+same-origin route handlers; the browser does not post directly to the ingest
+container or host port.
+
 Open the JS stack at:
 
 | Surface        | URL                      |
@@ -35,6 +44,10 @@ fragment exists under `testing/compose/_shared/postgres.yml`, but it is reserved
 for the follow-up that wires PostgreSQL pool switching into the HTTP service;
 see `services/heeczer-ingest/README.md` for the current runtime limitation.
 
+The Go chatbot module is included in the root `go.work`, so
+`cd testing/compose/go/chatbot && go test ./...` validates the stack module
+without a local `GOWORK=off` override.
+
 ## Port Matrix
 
 Each stack owns a 100-port band so multiple stacks can run together.
@@ -50,18 +63,18 @@ Each stack owns a 100-port band so multiple stacks can run together.
 
 ## Make Targets
 
-| Target                   | Purpose                                                         |
-| ------------------------ | --------------------------------------------------------------- |
-| `make start-test-<sdk>`  | Build prerequisites and bring one stack up.                     |
-| `make stop-test-<sdk>`   | Stop one stack and keep persisted data.                         |
-| `make reset-test-<sdk>`  | Stop one stack and drop its database volume after confirmation. |
-| `make logs-test-<sdk>`   | Tail stack logs.                                                |
-| `make ps-test-<sdk>`     | Show stack container state.                                     |
-| `make smoke-test-<sdk>`  | Run the Python smoke harness for one stack.                     |
-| `make start-test-all`    | Bring up all six stacks.                                        |
-| `make stop-test-all`     | Stop all six stacks.                                            |
-| `make reset-test-all`    | Drop all six persisted stack volumes after confirmation.        |
-| `make smoke-test-stacks` | Run the smoke harness for every stack.                          |
+| Target                   | Purpose                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `make start-test-<sdk>`  | Build prerequisites, bring one stack up, and print its localhost URLs/ports. |
+| `make stop-test-<sdk>`   | Stop one stack and keep persisted data.                                      |
+| `make reset-test-<sdk>`  | Stop one stack and drop its database volume after confirmation.              |
+| `make logs-test-<sdk>`   | Tail stack logs.                                                             |
+| `make ps-test-<sdk>`     | Show stack container state.                                                  |
+| `make smoke-test-<sdk>`  | Run the Python smoke harness for one stack.                                  |
+| `make start-test-all`    | Bring up all six stacks.                                                     |
+| `make stop-test-all`     | Stop all six stacks.                                                         |
+| `make reset-test-all`    | Drop all six persisted stack volumes after confirmation.                     |
+| `make smoke-test-stacks` | Run the smoke harness for every stack.                                       |
 
 Supported SDK keys are `js`, `py`, `pydanticai`, `go`, `java`, and `rs`.
 
@@ -76,12 +89,22 @@ Every stack reads `testing/compose/<sdk>/.env`, copied from `.env.example`.
 | `gemini`       | `GEMINI_API_KEY`, `GEMINI_MODEL`         | Uses Gemini's OpenAI-compatible endpoint at `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`. |
 | `local`        | `LOCAL_MODEL`                            | Uses `LOCAL_MODEL_BASE_URL`, defaulting to `http://ollama:11434`; starts the `local-model` compose profile.             |
 
+Real-provider mode sends the chat prompt and model-visible context to the
+selected external provider. The event persisted by ai-heeczer remains
+privacy-safe by default: it stores selected skill, tool trace, provider/model,
+usage-derived metrics, hashes, and character counts, not raw user prompts or raw
+assistant responses.
+
 ### Mock Provider Contract
 
-The mock provider never calls a network LLM. Given:
+The mock provider never calls a network LLM. Given an explicit skill:
 
 ```json
-{ "skill": "compliance", "prompt": "Summarize this local SDK stack" }
+{
+    "skill": "compliance",
+    "prompt": "Summarize this local SDK stack",
+    "provider": "mock"
+}
 ```
 
 it loads `testing/tests/fixtures/skills/compliance.json`, replays the listed
@@ -92,23 +115,98 @@ client to `heeczer-ingest`, and returns:
 {
     "ok": true,
     "skill": "compliance",
+    "provider": "mock",
+    "model": "mock-script/v1",
+    "turn": 1,
     "event_id": "<uuid>",
-    "reply": "Mock compliance turn completed.",
+    "reply": "Mock compliance turn completed for: Summarize this local SDK stack",
     "tool_trace": [
         {
             "tool_name": "document_reader",
             "invoked_at_ms": 0,
             "output_size": 0.0
+        },
+        {
+            "tool_name": "risk_checker",
+            "invoked_at_ms": 25,
+            "output_size": 0.0
+        },
+        {
+            "tool_name": "plan_reviewer",
+            "invoked_at_ms": 50,
+            "output_size": 0.0
+        },
+        {
+            "tool_name": "summarizer",
+            "invoked_at_ms": 75,
+            "output_size": 0.8
         }
     ],
     "event": { "spec_version": "1.0" },
-    "score_result": { "scoring_version": "1.0.0" }
+    "score_result": { "scoring_version": "1.0.0" },
+    "dashboard_event_url": "http://127.0.0.1:<dashboard-port>/events/<uuid>"
 }
 ```
+
+If `skill` is omitted or set to `auto`, the chatbot classifies the prompt into
+one of the built-in skills before sending tool declarations. Smoke tests cover
+the auto matrix in `testing/tests/fixtures/prompts/02-auto-skill-cases.json`.
+Persisted event metadata includes `chatbot.user_sha256`,
+`chatbot.assistant_sha256`, `chatbot.user_chars`, `chatbot.assistant_chars`,
+`chatbot.provider`, `chatbot.model`, and `chatbot.tool_trace` for drill-downs
+without storing raw chat text.
 
 Only metric fields backed by provider usage or tool trace data are populated.
 For real providers, missing token counts are emitted as `null` so the scoring
 confidence penalty stays visible.
+
+## Dashboard data and privacy
+
+Local dashboards call the ingest service from Server Components for reads and
+from narrow same-origin route handlers for browser-triggered actions. The
+overview, event drill-down, queue, admin, re-score, and test-orchestration
+surfaces are backed by live `/v1/*` ingest APIs when `HEECZER_DASHBOARD_ALLOW_FIXTURES=false`,
+which is the compose default.
+
+Raw user prompts and raw assistant replies are returned to the local chatbot UI
+for the active turn, but they are not persisted by ai-heeczer storage. Persisted
+metadata uses `chatbot.user_sha256`, `chatbot.assistant_sha256`, character
+counts, selected skill, provider/model labels, and `chatbot.tool_trace` so the
+dashboard can explain the score without storing chat bodies.
+
+## Validation
+
+Fast validation that does not require live containers:
+
+```bash
+cargo test -p heeczer-ingest --tests
+cd dashboard && npm ci && npm test && npm run typecheck && npm run build && npm run test:e2e
+uv run --with pytest --with httpx pytest testing/tests/smoke -q
+```
+
+The smoke harness skips stack-dependent cases when stacks are down. To validate
+a running stack, copy the matching `.env.example` to `.env`, keep
+`LLM_PROVIDER=mock`, then run:
+
+```bash
+make start-test-<sdk>
+make smoke-test-<sdk>
+```
+
+Last full mock-stack validation on 2026-05-18: JS, Python, PydanticAI, Go,
+Java, and Rust stacks all started, passed their smoke suites, and stopped
+cleanly.
+
+Per-stack compile/import checks used by plan 0016 Phase D:
+
+```bash
+cd testing/compose/js/chatbot && npm install --package-lock=false && npm run build
+PYTHONPATH=bindings/heeczer-py/src:testing/compose/py/chatbot uv run --with fastapi --with 'uvicorn[standard]' python -c "import main; import tools.catalogue; import skills.catalogue"
+PYTHONPATH=bindings/heeczer-py/src:testing/compose/pydanticai/chatbot uv run --with fastapi --with 'uvicorn[standard]' --with pydantic-ai python -c "import main; import tools.catalogue; import skills.catalogue"
+cd testing/compose/go/chatbot && go test ./...
+cd bindings/heeczer-java && mvn -q package && cd ../../testing/compose/java/chatbot && mvn -q package
+cargo check --manifest-path testing/compose/rs/chatbot/Cargo.toml
+```
 
 ## Built-in Skills
 

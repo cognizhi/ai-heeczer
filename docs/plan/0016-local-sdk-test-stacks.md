@@ -2,10 +2,10 @@
 
 - **Status:** Active
 - **Owner:** DevEx Engineer (with SDK Engineer + Test Engineer co-owners)
-- **Last reviewed:** 2026-04-27
+- **Last reviewed:** 2026-05-18
 - **PRD:** §12.13 (Make surface), §12.21 (local docker), §23 (SDKs), §24 (framework adapters), §26 (DevEx)
-- **ADR:** ADR-0005 (ingestion service), ADR-0007 (monorepo tooling), ADR-0008 (dashboard),
-  ADR-0010 (local CLI), ADR-0011 (C-ABI envelope)
+- **ADR:** ADR-0005 (ingestion service), ADR-0006 (queue backend), ADR-0007 (monorepo tooling), ADR-0008 (dashboard),
+  ADR-0010 (local CLI), ADR-0011 (C-ABI envelope), ADR-0012 (dashboard test orchestration)
 - **Supersedes / refines:** the single `docker-compose.dev.yml` bullet in
   [plan 0013](0013-developer-experience.md) §"Local containers".
 
@@ -32,6 +32,8 @@ Each stack:
   zero collisions.
 - Persists its database across `down` / `up` cycles (named volume), and exposes
   a separate `make reset-test-<sdk>` to wipe it deliberately.
+- Prints the bound localhost URLs/ports for the chat UI, chat API, ingest
+  service, and dashboard after a successful `make start-test-<sdk>`.
 - Ships a basic chatbot wired to the matching ai-heeczer SDK out of the box,
   pluggable across **OpenRouter**, **Gemini**, or a **locally hosted model**
   (Ollama by default) via env-only configuration.
@@ -54,7 +56,7 @@ Each stack:
 ## 3. Reading order
 
 1. PRD §12.13, §12.21, §23, §24, §26.
-2. ADR-0005, ADR-0007, ADR-0008, ADR-0010, ADR-0011.
+2. ADR-0005, ADR-0006, ADR-0007, ADR-0008, ADR-0010, ADR-0011, ADR-0012.
 3. [`services/heeczer-ingest/README.md`](../../services/heeczer-ingest/README.md)
    — env vars, endpoints, body limits.
 4. [`dashboard/README.md`](../../dashboard/README.md) — runtime config.
@@ -314,7 +316,7 @@ framework_source  ← e.g. "chatbot-js", "chatbot-py", "chatbot-pydanticai"
 workspace_id      ← CHATBOT_WORKSPACE_ID env (default: "local-test-<sdk>")
 project_id        ← CHATBOT_PROJECT_ID env (optional)
 
-task.name         ← active skill key + ": " + first 80 chars of user prompt
+task.name         ← active skill key + ": turn " + turn_counter + " (" + prompt_hash_prefix + ")"
 task.category     ← skill.task_category
 task.sub_category ← skill.task_sub_category
 task.outcome      ← "success" | "partial_success" | "failure" | "timeout"
@@ -341,6 +343,12 @@ meta.sdk_version        ← resolved from the installed SDK package at startup
 meta.scoring_profile    ← CHATBOT_SCORING_PROFILE env (default: "default")
 meta.extensions         ← { "chatbot.skill": skill_key,
                              "chatbot.turn": turn_counter,
+                             "chatbot.provider": provider_key,
+                             "chatbot.model": provider_model,
+                             "chatbot.user_sha256": prompt_hash,
+                             "chatbot.assistant_sha256": assistant_hash,
+                             "chatbot.user_chars": prompt_char_count,
+                             "chatbot.assistant_chars": assistant_char_count,
                              "chatbot.tool_trace": [<tool_name>, …] }
 ```
 
@@ -623,3 +631,189 @@ A stack slice is "Done" when:
   a separate `heeczer-pydanticai` extra? Resolve in plan 0011 before that slice.
 - **Cleanup of orphaned volumes.** Add a `make doctor-test` target to list and
   optionally prune dangling `heeczer-test-*` volumes? Tracked as follow-up.
+
+## 11. Remediation addendum — live chat, traces, admin, and dashboard data
+
+**Status:** Active remediation, opened 2026-04-27 after manual stack testing
+with `LLM_PROVIDER=openrouter` exposed behaviour that met the original smoke
+contract but not the intended user experience.
+
+### 11.1 Reported regressions
+
+1. Real LLM mode returns a dynamic model reply, but the emitted event and
+   resulting `ScoreResult.human_summary` are mostly fixture-shaped; different
+   prompts can therefore produce the same HEE/FEC summary.
+2. The chatbot UI is a form with a skill dropdown, not a realistic chat surface;
+   tool selection is manual instead of being inferred from the question or model
+   tool calls.
+3. Dashboard drill-downs do not show the message turn, model response, tool
+   trace, metric inputs, and scoring calculation in one inspectable place.
+4. `/admin` is a set of inert cards rather than a working local admin console.
+5. `/test-orchestration` posts directly from the browser to the ingest service,
+   which fails under local stack networking/CORS for fixtures such as
+   `edge/01-minimum-required.json`.
+6. `/queue` renders static counters and does not reflect new chat/test activity.
+
+### 11.2 Guardrails
+
+- Preserve PRD §12.15 contracts: new dashboard/ingest data shapes are explicit,
+  covered by tests, and documented.
+- Preserve PRD §21 and ADR-0012: test orchestration remains the browser GUI
+  counterpart to `heec`, but browser calls go through dashboard-owned server
+  routes instead of direct cross-origin ingest requests.
+- Preserve PRD §23 parity: all six SDK stacks expose the same `/chat` request
+  and response shape, the same auto tool-selection rules, and the same trace
+  metadata semantics.
+- Preserve AGENT_HARNESS §8 privacy defaults: raw prompt and model-output bodies
+  must not enter `heec_events` by default. The dashboard may show raw chat text
+  only from the local chatbot process's short-lived in-memory turn store, or from
+  an explicit debug/trace opt-in; persisted ai-heeczer storage keeps hashes,
+  lengths, skill/tool names, usage counts, and scoring inputs.
+- Keep `LLM_PROVIDER=mock` deterministic for smoke tests. Real providers use the
+  same code path after the provider response is parsed, but tests do not require
+  external keys.
+- Queue Health must distinguish real queue rows from direct HTTP ingest mode.
+  The local SQLite stacks may show `queue_backend=none` / `worker_mode=direct`
+  plus recent ingest/score activity; they must not fabricate queue movement when
+  the PostgreSQL worker from ADR-0006 is not running.
+
+### 11.3 Phase A — contract-first live dashboard API
+
+- [x] Before coding endpoints, update `services/heeczer-ingest/openapi.yaml`,
+      `docs/architecture/dashboard.md`, and `docs/architecture/data-model.md` with
+      the dashboard read/admin contracts. Response envelopes use
+      `ok`, `envelope_version`, and structured errors consistent with ADR-0011.
+- [x] Add ingest read endpoints for dashboard data that is currently static:
+      `GET /v1/dashboard/summary`, `GET /v1/events`,
+      `GET /v1/queue/health`, and `GET /v1/admin/state` scoped by `workspace_id`.
+- [x] Define `GET /v1/events` before implementation: `workspace_id` required
+      when unauthenticated, `limit` capped at 100, optional `cursor`, newest-first
+      ordering, event payload summary, latest score summary, and latest score
+      `result_json` included for drill-down links.
+- [x] Define `GET /v1/dashboard/summary`: total events, total minutes/FEC,
+      confidence counts, trend buckets, and leaderboard rows derived from persisted
+      events/scores; no sample data in stack mode.
+- [x] Define `GET /v1/queue/health`: `worker_mode`, `queue_backend`, job counts
+      (`pending`, `running`, `failed`, `dead_letter`, `retries`), processed event
+      count, latest event timestamp, and stale/unreachable state hints.
+- [x] Define `GET /v1/admin/state`: workspace display/settings, effective
+      scoring profile/tier-set identifiers, feature flags, and recent audit rows.
+- [x] Define `PATCH /v1/admin/workspace`: dashboard role must map to Admin or
+      Owner before proxying; mutable fields are limited to display name and
+      `settings_json.daily_event_quota`; writes append `admin_workspace_updated`
+      audit rows and never mutate events/scores.
+- [x] Include latest score `result_json` in event summaries so the dashboard can
+      render the canonical score result, BCU breakdown, context multipliers, tier,
+      confidence, and human summary without reimplementing scoring math.
+- [x] Add admin-safe write endpoints for the local stack only: update workspace
+      settings such as `daily_event_quota`, and append audit rows for admin actions.
+- [x] Keep the existing event-by-id, score-history, test-pipeline, and rescore
+      endpoints intact for backwards compatibility.
+- [x] Add ingestion integration tests proving event list/summary changes after a
+      chat event is ingested, queue health reflects stored events/jobs, test
+      pipeline works through the same server contract for edge fixtures, and admin
+      state/actions are persisted/audited.
+- [x] Update `services/heeczer-ingest/README.md` endpoint documentation and the
+      OpenAPI contract for every new endpoint.
+- [x] Tech Lead and Tech Writer review this phase before moving to Phase B.
+
+### 11.4 Phase B — realistic per-SDK chatbot behaviour
+
+- [x] Replace the one-shot form UI in JS, Python, PydanticAI, Go, Java, and Rust
+      stacks with a basic chat UI: message history, assistant replies, status,
+      automatic tool-trace panel, score panel, and event link to the stack dashboard.
+- [x] Make `skill` optional in `/chat`. The UI defaults to `auto`; smoke tests
+      can still pass an explicit skill for deterministic fixture coverage.
+- [x] Add a shared auto-selection contract across SDKs:
+      prompt classifier selects a skill/tool subset for mock/local fallback;
+      OpenRouter/Gemini responses parse model `tool_calls` when present; unsupported
+      or absent tool calls fall back to the classifier.
+- [x] Add prompt-to-skill fixtures before code. Minimum matrix:
+      `write an API client` → `code_gen` with `code_executor`, `diff_generator`,
+      `summarizer`; `debug the failing CI job` → `ci_triage` with `web_search`,
+      `code_executor`, `diff_generator`, `risk_checker`; `find root cause of a prod
+incident` → `rca`; `summarize this design doc` → `doc_summary`; `review this
+compliance decision` → `compliance`; `evaluate this architecture plan` →
+      `architecture`.
+- [x] Derive event metrics from actual turn data: elapsed duration, provider
+      token usage when supplied, tool calls executed, retries, artifacts, output-size
+      proxy, risk/review side effects, selected/inferred category, and context flags.
+      Do not copy fixture metric values except in deterministic mock scripts.
+- [x] Store only privacy-safe persisted trace fields in `meta.extensions`:
+      `chatbot.skill`, `chatbot.turn`, `chatbot.tool_trace`, `chatbot.provider`,
+      `chatbot.model`, `chatbot.user_sha256`, `chatbot.assistant_sha256`,
+      `chatbot.user_chars`, `chatbot.assistant_chars`, and optional debug trace id.
+      Raw user/assistant text stays in the chatbot response and short-lived chatbot
+      memory only.
+- [x] Extend smoke tests to cover auto-selection in every SDK with mock provider
+      prompts, while retaining explicit skill tests for fixture parity.
+- [x] Add provider-shape parser tests using recorded OpenRouter/Gemini-style
+      payloads so real provider mode cannot silently ignore tool calls or token
+      usage again.
+- [x] Tech Lead and Tech Writer review this phase before moving to Phase C.
+
+### 11.5 Phase C — live dashboard, trace, queue, and orchestration UX
+
+- [x] Replace `dashboard/src/lib/dashboard-data.ts` static records with a server
+      data client that calls the ingest read endpoints for the selected workspace.
+- [x] Add dashboard API routes as same-origin proxies for browser actions:
+      test score-pipeline, admin settings update, rescore, live queue refresh, and
+      a summary refresh proxy route. These routes preserve ingest auth, `features.test_orchestration`, the
+      `x-heeczer-tester: 1` requirement, dashboard role checks, and audit logging.
+      The browser must never call `http://heeczer-ingest:8080` or a stack host port
+      directly.
+- [x] Update `/events/[eventId]` to show the persisted event payload, latest
+      `ScoreResult`, BCU component table, category/context/tier multipliers,
+      confidence inputs, and persisted tool trace. The view must show the formula
+      chain explicitly: BCU components, total BCU, category multiplier, context
+      multiplier product, tier productivity divisor, final minutes/hours/days,
+      hourly rate, and FEC.
+- [x] Update `/queue` into a live client view that refreshes health metrics and
+      recent processing activity after chat or test-orchestration runs.
+- [x] Fix `/test-orchestration` so `edge/01-minimum-required.json` and other
+      fixtures run through the dashboard proxy, render score/explainability, and
+      show actionable error envelopes instead of `Failed to fetch`.
+- [x] Replace `/admin` inert cards with working local admin panels for workspace
+      settings, active scoring/tier defaults, audit log, and operational actions
+      supported by the ingest API.
+- [x] Add Playwright coverage for the critical dashboard workflows: fixture run,
+      event drill-down trace, admin settings save path, and queue refresh. Ingest
+      integration tests cover admin persistence and audit rows; route-handler unit
+      tests cover proxy RBAC and ingest header forwarding.
+- [ ] Tech Lead and Tech Writer review this phase before moving to Phase D.
+
+### 11.6 Phase D — all-stack validation and docs
+
+- [x] Run targeted ingestion tests, dashboard unit/type checks, dashboard E2E,
+      and per-SDK compile/import checks. (session 2026-05-18: `cargo test -p heeczer-ingest --tests`; dashboard `npm ci`, `npm test`, `npm run typecheck`, `npm run build`, `npm run test:e2e`; JS stack `npm run build`; Python/PydanticAI import checks; Go chatbot `go test ./...`; Java chatbot `mvn -q package`; Rust chatbot `cargo check`.)
+- [x] Run direct smoke harness with stacks down to verify clean skips, then run
+      `make smoke-test-<sdk>` for every available stack using `LLM_PROVIDER=mock`.
+      (session 2026-05-18: direct stack-down harness `2 passed, 91 skipped`; live mock stack suites passed for JS 15/15, Python 15/15, PydanticAI 16/16, Go 15/15, Java 15/15, and Rust 15/15.)
+- [ ] Manually test at least one real provider stack (`openrouter` or `gemini`)
+      to confirm different prompts can produce different inferred skills, tool
+      traces, metrics, and score summaries.
+- [x] Update `testing/README.md`, `dashboard/README.md`, root README local-stack
+      notes, `docs/architecture/dashboard.md`, `docs/architecture/data-model.md`,
+      `docs/plan/0010-dashboard.md`, and this plan with shipped behaviour, privacy
+      boundaries, and known follow-ups. (session 2026-05-18)
+- [ ] Final Tech Lead and Tech Writer review after all phases are complete; apply
+      evidently better recommendations before closing the remediation.
+
+### 11.7 Acceptance for remediation
+
+The remediation is complete when:
+
+1. Every SDK stack supports a chat-like UI and `/chat` auto mode while preserving
+   explicit fixture skill mode for smoke tests.
+2. Real-provider turns derive score inputs from provider usage and tool traces;
+   at least two prompts in different categories produce different persisted
+   `task.category`, `metrics.*` or `context.*`, and different `ScoreResult`
+   inputs. `human_summary` uniqueness alone is not the acceptance signal because
+   it is derived from rounded score fields.
+3. Dashboard event drill-downs explain exactly how the persisted score was
+   calculated from the canonical event and latest `ScoreResult`, without
+   requiring raw local chat text in persisted storage.
+4. `/admin`, `/queue`, and `/test-orchestration` are backed by live ingest data
+   or same-origin dashboard proxies, not hard-coded placeholder records.
+5. Smoke tests, ingest integration tests, and dashboard UI tests cover the six
+   regressions listed in §11.1 across all test stacks.

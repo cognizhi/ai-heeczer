@@ -6,27 +6,25 @@ import { findFixture } from "@/lib/fixture-catalog";
 interface PipelineRunnerProps {
   fixture: string | null;
   onResult: (result: Record<string, unknown>) => void;
+  allowed: boolean;
 }
 
 /**
  * PipelineRunner — submits the selected fixture to the scoring pipeline
  * and streams back the ScoreResult. ADR-0012.
  */
-export function PipelineRunner({ fixture, onResult }: PipelineRunnerProps) {
+export function PipelineRunner({ fixture, onResult, allowed }: PipelineRunnerProps) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const ingestUrl =
-    process.env["NEXT_PUBLIC_INGEST_URL"] ?? "http://localhost:8080";
-
   async function handleRun() {
-    if (!fixture) return;
+    if (!fixture || !allowed) return;
     const selected = findFixture(fixture);
     if (!selected) return;
     setRunning(true);
     setError(null);
     try {
-      const res = await fetch(`${ingestUrl}/v1/test/score-pipeline`, {
+      const res = await fetch("/api/test/score-pipeline", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -56,7 +54,7 @@ export function PipelineRunner({ fixture, onResult }: PipelineRunnerProps) {
         <h2 className="text-sm font-semibold">Pipeline Runner</h2>
         <button
           onClick={() => void handleRun()}
-          disabled={!fixture || running}
+          disabled={!fixture || !allowed || running}
           className="px-3 py-1.5 text-sm font-medium rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {running ? "Running…" : "Run"}

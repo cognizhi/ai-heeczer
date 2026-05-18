@@ -25,7 +25,7 @@ import java.util.Set;
  *
  * <p>
  * Speaks the {@code envelope_version=1} contract documented in ADR-0011.
- * Uses {@link java.net.http.HttpClient} (JDK 17+; no third-party HTTP dep).
+ * Uses {@link java.net.http.HttpClient} (JDK 21+; no third-party HTTP dep).
  *
  * <p>
  * Instances are thread-safe and reusable. Create one per JVM and share it.
@@ -43,11 +43,11 @@ public final class HeeczerClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-        private final HeeczerMode mode;
+    private final HeeczerMode mode;
     private final String baseUrl;
     private final String apiKey;
     private final HttpClient http;
-        private final NativeBridge nativeBridge;
+    private final NativeBridge nativeBridge;
     private final Duration requestTimeout;
     private final int retryAttempts;
     private final Duration retryBackoff;
@@ -58,8 +58,8 @@ public final class HeeczerClient implements AutoCloseable {
         this.baseUrl = builder.baseUrl;
         this.apiKey = builder.apiKey;
         this.nativeBridge = builder.mode == HeeczerMode.native_mode
-            ? (builder.nativeBridge != null ? builder.nativeBridge : NativeBridge.create())
-            : null;
+                ? (builder.nativeBridge != null ? builder.nativeBridge : NativeBridge.create())
+                : null;
         this.http = builder.httpClient != null ? builder.httpClient
                 : HttpClient.newBuilder()
                         .connectTimeout(Duration.ofSeconds(10))

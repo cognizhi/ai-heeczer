@@ -1,9 +1,10 @@
+
 // Quickstart: submit an event to the ingestion service via the Java SDK.
 //
 // Prereq: ingestion service running locally in unauthenticated smoke-test mode
 // (HEECZER_AUTH__ENABLED=false cargo run -p heeczer-ingest).
 //
-// Easiest path (JDK 17+ single-file source mode, JEP 458):
+// Easiest path (JDK 21+ single-file source mode):
 //   1. mvn -f bindings/heeczer-java install -DskipTests -Dgpg.skip=true
 //   2. JAR=~/.m2/repository/com/cognizhi/heeczer-sdk/0.5.1-SNAPSHOT/heeczer-sdk-0.5.1-SNAPSHOT.jar
 //      JACKSON=$(mvn -f bindings/heeczer-java -q exec:exec \

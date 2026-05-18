@@ -2,13 +2,23 @@
 
 - **Status:** Active
 - **Owner:** SDK Engineer (frontend) + Tech Lead
-- **Last reviewed:** 2026-04-26
+- **Last reviewed:** 2026-05-18
 - **PRD:** §21, §28.4, §12.6
 - **ADR:** ADR-0008
 
 ## Goal
 
 Ship a Next.js dashboard container that renders summary metrics, trends, leaderboards, drill-downs, queue/job views, and the admin console — backed by the ingestion service read APIs.
+
+> Remediation note (2026-04-27): manual Plan 0016 stack testing found that the
+> dashboard scaffold still used static data for several surfaces, direct browser
+> calls for test orchestration, and inert admin cards. Plan 0016 §11 reopens the
+> affected live-data, admin, queue, and orchestration behaviours and tracks the
+> contract/API/UI repair without changing this plan's original scaffold history.
+> Phase C remediation is implemented: live ingest reads, same-origin dashboard
+> proxies, event drill-down formula explanations, queue refresh, admin settings,
+> and Playwright coverage are in place. Plan 0016 §11.6 keeps final validation,
+> live stack smokes, and real-provider checks open until they are run.
 
 ## Checklist
 
@@ -21,19 +31,19 @@ Ship a Next.js dashboard container that renders summary metrics, trends, leaderb
 
 ### User dashboard pages
 
-- [x] Overview: total tasks, HEE (min/h/d), FEC, confidence distribution (scaffold).
+- [x] Overview: total tasks, HEE (min/h/d), FEC, confidence distribution (scaffold; live data remediation in plan 0016 §11).
 - [x] Trends: time-series with date-range filter.
 - [x] Leaderboards: by user, team, project, framework, category.
-- [x] Event drill-down with explainability trace view.
-- [x] Queue health: depth, age, throughput, retries, DLQ.
+- [x] Event drill-down with explainability trace view (scaffold; formula-chain/live trace remediation in plan 0016 §11).
+- [x] Queue health: depth, age, throughput, retries, DLQ (scaffold; live direct-mode health remediation in plan 0016 §11).
 
 ### Admin console
 
-- [x] `/test-orchestration` view: fixture browser → pipeline runner → golden diff (ADR-0012 scaffold).
-- [x] Tier management UI scaffold.
-- [x] Scoring profile management UI scaffold.
-- [x] Rate management UI scaffold with effective-date editing placeholder.
-- [x] Audit log viewer UI scaffold.
+- [x] `/test-orchestration` view: fixture browser → pipeline runner → golden diff (ADR-0012 scaffold; same-origin proxy remediation in plan 0016 §11).
+- [x] Tier management UI scaffold (live admin remediation in plan 0016 §11).
+- [x] Scoring profile management UI scaffold (live admin remediation in plan 0016 §11).
+- [x] Rate management UI scaffold with effective-date editing placeholder (live admin remediation in plan 0016 §11).
+- [x] Audit log viewer UI scaffold (live admin remediation in plan 0016 §11).
 - [x] Calibration workflows scaffold.
 - [x] Workspace/project overrides UI scaffold.
 - [x] RBAC-gated actions. Non-admin users see disabled actions and an explicit denial state; write endpoints remain backend-bound.
@@ -55,6 +65,10 @@ Ship a Next.js dashboard container that renders summary metrics, trends, leaderb
 
 - [x] `dashboard/README.md`.
 - [x] `docs/architecture/dashboard.md` with data contract. (session Cat-3)
+
+### Open follow-ups
+
+- [ ] Complete the remaining ADR-0012 test-orchestration scope: one-click suite runner with streamed progress, benchmark stub, and persisted-event replay/drift comparison. The current implemented surface covers fixture browsing, single pipeline runs, golden diff rendering, and same-origin proxying.
 
 ## Acceptance
 

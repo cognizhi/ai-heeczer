@@ -90,8 +90,12 @@ compose_env_file() {
 compose_cmd() {
   local env_file
   env_file="$(compose_env_file)"
+  local dashboard_workspace_id
+  dashboard_workspace_id="$(read_env CHATBOT_WORKSPACE_ID "$env_file")"
+  dashboard_workspace_id="${dashboard_workspace_id:-local-test-$SDK}"
   HEECZER_REPO_ROOT="$REPO_ROOT" \
   HEECZER_STACK="$SDK" \
+  HEECZER_DASHBOARD_WORKSPACE_ID="$dashboard_workspace_id" \
   HEECZER_CHATBOT_UI_PORT="$UI_PORT" \
   HEECZER_CHATBOT_API_PORT="$API_PORT" \
   HEECZER_INGEST_PORT="$INGEST_PORT" \
@@ -105,6 +109,24 @@ compose_cmd() {
     -f "$REPO_ROOT/testing/compose/_shared/ollama.yml" \
     -f "$REPO_ROOT/testing/compose/$SDK/docker-compose.yml" \
     "$@"
+}
+
+print_stack_endpoints() {
+  local provider
+  provider="$(read_env LLM_PROVIDER "$ENV_FILE")"
+  provider="${provider:-mock}"
+
+  cat <<EOF
+heeczer-test-$SDK is up.
+  Chat UI:        http://127.0.0.1:$UI_PORT (port $UI_PORT)
+  Chat API:       http://127.0.0.1:$API_PORT (port $API_PORT)
+  Ingest service: http://127.0.0.1:$INGEST_PORT (port $INGEST_PORT)
+  Dashboard:      http://127.0.0.1:$DASHBOARD_PORT (port $DASHBOARD_PORT)
+EOF
+
+  if [[ "$provider" == "local" ]]; then
+    printf '  Ollama:         http://127.0.0.1:%s (port %s)\n' "$OLLAMA_PORT" "$OLLAMA_PORT"
+  fi
 }
 
 confirm_reset() {
@@ -129,6 +151,7 @@ case "$ACTION" in
     else
       compose_cmd up -d --build
     fi
+    print_stack_endpoints
     ;;
   stop)
     compose_cmd down

@@ -1,5 +1,7 @@
 # Deployment Modes
 
+> Last reviewed: 2026-05-18.
+
 ai-heeczer supports two scoring deployment modes.
 
 |              | Native (in-process)              | Image (HTTP)                              |
@@ -67,6 +69,11 @@ readinessProbe:
 ## Persistence And Queueing
 
 SQLite remains the local/default HTTP storage backend in this slice. PostgreSQL dialect migrations exist in `core/heeczer-storage/migrations-pg/`, and ADR-0006's default queue is implemented as `PostgresJobQueue` using `FOR UPDATE SKIP LOCKED` against `heec_jobs`.
+
+The local SDK stacks use image mode with SQLite volumes and direct scoring. The
+reserved PostgreSQL compose fragment is present for the future runtime pool
+switching and worker-startup slice; current stack dashboards should show
+`worker_mode=direct` and `queue_backend=none`.
 
 Queue-backed image mode targets this flow after runtime PostgreSQL pool switching and worker startup are wired:
 

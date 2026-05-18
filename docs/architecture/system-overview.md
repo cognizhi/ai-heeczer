@@ -1,6 +1,7 @@
 # System overview
 
-> Status: foundation slice. Updated each plan increment.
+> Status: active implementation slice. Updated each plan increment.
+> Last reviewed: 2026-05-18.
 
 ai-heeczer is a deterministic scoring system. The architecture intentionally
 keeps the scoring surface tiny and language-agnostic so every SDK, the CLI, and
@@ -15,6 +16,7 @@ the ingestion service produce **byte-identical** results from the same input.
 │   • Ingestion service                       ← plan 0004                │
 │   • heec CLI                                 ← ADR-0010, this slice    │
 │   • Dashboard                               ← plan 0010                │
+│   • Local SDK test stacks                    ← plan 0016                │
 └────────────────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -42,6 +44,14 @@ The canonical contract is asserted by:
 - `core/heeczer-core/tests/golden_scoring.rs` — PRD §29 hand-computed cases
 - `core/heeczer-core/tests/schema_validation.rs` — every fixture under `core/schema/fixtures/events/`
 - `core/heeczer-core/tests/determinism.rs` — version pinning + run-to-run stability
+
+## Local stack boundary
+
+The plan 0016 local stacks compose a chatbot UI/API, one language SDK, the
+ingestion service, SQLite-backed storage, and the dashboard. They are opt-in
+developer sandboxes, not production deployment templates. They exercise the
+same public SDK and HTTP contracts as the rest of the system while keeping raw
+chat text out of persisted ai-heeczer storage by default.
 
 ## Append-only storage contract
 

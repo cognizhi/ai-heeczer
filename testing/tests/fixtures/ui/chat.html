@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>__STACK_TITLE__</title>
+  <style>
+    :root {
+      --bg: #f4efe6;
+      --panel: rgba(255, 252, 247, 0.94);
+      --panel-strong: #fff9f0;
+      --ink: #1f1a14;
+      --muted: #6c6256;
+      --line: rgba(74, 58, 42, 0.14);
+      --accent: #0d8a6a;
+      --accent-strong: #0a6c53;
+      --user: #1f1a14;
+      --assistant: #fff5de;
+      --warning: #8f4d1c;
+      --shadow: 0 20px 60px rgba(46, 30, 14, 0.12);
+      --radius: 22px;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top left, rgba(13, 138, 106, 0.16), transparent 32%),
+        radial-gradient(circle at top right, rgba(226, 177, 70, 0.18), transparent 26%),
+        linear-gradient(180deg, #fbf6ee 0%, #efe5d7 100%);
+    }
+
+    .shell {
+      width: min(1200px, calc(100vw - 32px));
+      margin: 24px auto;
+      display: grid;
+      gap: 18px;
+      grid-template-columns: minmax(0, 1.7fr) minmax(300px, 0.95fr);
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(14px);
+    }
+
+    .chat-panel {
+      min-height: calc(100vh - 48px);
+      display: grid;
+      grid-template-rows: auto auto minmax(0, 1fr) auto;
+      overflow: hidden;
+    }
+
+    .header {
+      padding: 24px 24px 12px;
+      display: flex;
+      align-items: start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--accent-strong);
+      font-size: 12px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.6rem, 2vw, 2.5rem);
+      line-height: 1.02;
+      letter-spacing: -0.04em;
+      max-width: 12ch;
+    }
+
+    .subhead {
+      margin: 10px 0 0;
+      color: var(--muted);
+      line-height: 1.5;
+      max-width: 58ch;
+    }
+
+    .header-badge {
+      min-width: 180px;
+      padding: 14px 16px;
+      border-radius: 18px;
+      background: rgba(13, 138, 106, 0.08);
+      border: 1px solid rgba(13, 138, 106, 0.18);
+      color: var(--accent-strong);
+      font-size: 0.95rem;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      padding: 0 24px 16px;
+    }
+
+    label {
+      display: grid;
+      gap: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-weight: 700;
+    }
+
+    select, textarea, button {
+      font: inherit;
+    }
+
+    select, textarea {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--panel-strong);
+      color: var(--ink);
+      padding: 12px 14px;
+    }
+
+    .messages {
+      padding: 8px 24px 20px;
+      overflow: auto;
+      display: grid;
+      gap: 14px;
+      align-content: start;
+    }
+
+    .message {
+      display: grid;
+      gap: 7px;
+      max-width: min(82%, 720px);
+    }
+
+    .message.user {
+      margin-left: auto;
+      justify-items: end;
+    }
+
+    .message.assistant {
+      justify-items: start;
+    }
+
+    .message-meta {
+      font-size: 0.76rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .bubble {
+      border-radius: 20px;
+      padding: 14px 16px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+      border: 1px solid var(--line);
+    }
+
+    .message.user .bubble {
+      background: var(--user);
+      color: #fff7ec;
+      border-bottom-right-radius: 6px;
+    }
+
+    .message.assistant .bubble {
+      background: var(--assistant);
+      color: var(--ink);
+      border-bottom-left-radius: 6px;
+    }
+
+    .message.pending .bubble {
+      color: var(--muted);
+      font-style: italic;
+    }
+
+    .composer {
+      padding: 0 24px 24px;
+      display: grid;
+      gap: 12px;
+    }
+
+    .composer-row {
+      display: flex;
+      gap: 12px;
+      align-items: end;
+    }
+
+    textarea {
+      min-height: 112px;
+      resize: vertical;
+    }
+
+    button {
+      border: none;
+      border-radius: 16px;
+      background: linear-gradient(135deg, var(--accent) 0%, #1a6e84 100%);
+      color: white;
+      padding: 14px 18px;
+      font-weight: 700;
+      min-width: 132px;
+      cursor: pointer;
+      box-shadow: 0 14px 24px rgba(13, 138, 106, 0.22);
+    }
+
+    button[disabled] {
+      cursor: not-allowed;
+      opacity: 0.6;
+      box-shadow: none;
+    }
+
+    .status {
+      color: var(--muted);
+      font-size: 0.94rem;
+      min-height: 1.4em;
+    }
+
+    .status.error {
+      color: var(--warning);
+    }
+
+    .details {
+      display: grid;
+      gap: 18px;
+      align-content: start;
+    }
+
+    .detail-card {
+      padding: 18px;
+    }
+
+    .detail-card h2 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+      letter-spacing: -0.02em;
+    }
+
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .metric {
+      padding: 12px;
+      border-radius: 16px;
+      background: rgba(13, 138, 106, 0.06);
+      border: 1px solid rgba(13, 138, 106, 0.12);
+    }
+
+    .metric-label {
+      display: block;
+      font-size: 0.74rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+
+    .metric-value {
+      font-size: 1.05rem;
+      font-weight: 700;
+      word-break: break-word;
+    }
+
+    .chip-list {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      padding: 8px 10px;
+      border-radius: 999px;
+      background: rgba(31, 26, 20, 0.06);
+      border: 1px solid rgba(31, 26, 20, 0.08);
+      font-size: 0.88rem;
+    }
+
+    pre {
+      margin: 0;
+      background: #1a1714;
+      color: #f5eee4;
+      border-radius: 16px;
+      padding: 14px;
+      overflow: auto;
+      max-height: 280px;
+      font-size: 0.82rem;
+      line-height: 1.55;
+    }
+
+    a {
+      color: var(--accent-strong);
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    @media (max-width: 980px) {
+      .shell {
+        grid-template-columns: 1fr;
+      }
+
+      .chat-panel {
+        min-height: auto;
+      }
+
+      .controls {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .shell {
+        width: calc(100vw - 18px);
+        margin: 12px auto;
+      }
+
+      .header {
+        padding: 18px 18px 10px;
+        display: grid;
+      }
+
+      .messages,
+      .composer,
+      .controls {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+
+      .message {
+        max-width: 100%;
+      }
+
+      .composer-row {
+        display: grid;
+      }
+
+      button {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="panel chat-panel">
+      <header class="header">
+        <div>
+          <p class="eyebrow">Local SDK Chat Stack</p>
+          <h1>__STACK_TITLE__</h1>
+          <p class="subhead">A real chat transcript with auto skill routing, derived tool traces, privacy-safe event metadata, and direct score feedback from ai-heeczer.</p>
+        </div>
+        <div class="header-badge">
+          <strong>__STACK_LABEL__</strong><br>
+          <span id="turn-indicator">Turn 0</span>
+        </div>
+      </header>
+
+      <section class="controls">
+        <label>
+          Skill
+          <select id="skill">
+            <option value="auto">auto</option>
+            <option value="code_gen">code_gen</option>
+            <option value="rca">rca</option>
+            <option value="doc_summary">doc_summary</option>
+            <option value="compliance">compliance</option>
+            <option value="ci_triage">ci_triage</option>
+            <option value="architecture">architecture</option>
+          </select>
+        </label>
+        <label>
+          Provider
+          <select id="provider">
+            <option value="">server default</option>
+            <option value="mock">mock</option>
+            <option value="openrouter">openrouter</option>
+            <option value="gemini">gemini</option>
+            <option value="local">local</option>
+          </select>
+        </label>
+        <label>
+          Selected skill
+          <select id="resolved-skill" disabled>
+            <option>awaiting first turn</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="messages" id="messages"></section>
+
+      <form class="composer" id="chat-form">
+        <label>
+          Prompt
+          <textarea id="prompt" name="prompt">Summarize this local SDK stack and explain what the selected skill exercised.</textarea>
+        </label>
+        <div class="composer-row">
+          <div class="status" id="status"></div>
+          <button id="send" type="submit">Send Turn</button>
+        </div>
+      </form>
+    </section>
+
+    <aside class="details">
+      <section class="panel detail-card">
+        <h2>Last Turn Snapshot</h2>
+        <div class="metric-grid">
+          <div class="metric"><span class="metric-label">Provider</span><span class="metric-value" id="provider-used">not started</span></div>
+          <div class="metric"><span class="metric-label">Model</span><span class="metric-value" id="model-used">not started</span></div>
+          <div class="metric"><span class="metric-label">Event</span><span class="metric-value" id="event-id">not started</span></div>
+          <div class="metric"><span class="metric-label">Score</span><span class="metric-value" id="score-minutes">not started</span></div>
+        </div>
+        <p id="event-link" style="margin: 14px 0 0; color: var(--muted);">Dashboard link unavailable for this stack.</p>
+      </section>
+
+      <section class="panel detail-card">
+        <h2>Tool Trace</h2>
+        <div class="chip-list" id="tool-trace"></div>
+      </section>
+
+      <section class="panel detail-card">
+        <h2>Score Result</h2>
+        <pre id="score-json">{}</pre>
+      </section>
+
+      <section class="panel detail-card">
+        <h2>Event Payload</h2>
+        <pre id="event-json">{}</pre>
+      </section>
+    </aside>
+  </main>
+
+  <script>
+    const form = document.getElementById('chat-form');
+    const messages = document.getElementById('messages');
+    const status = document.getElementById('status');
+    const send = document.getElementById('send');
+    const skill = document.getElementById('skill');
+    const provider = document.getElementById('provider');
+    const prompt = document.getElementById('prompt');
+    const resolvedSkill = document.getElementById('resolved-skill');
+    const turnIndicator = document.getElementById('turn-indicator');
+    let turn = 0;
+
+    function renderMessage(role, text, extraClass = '') {
+      const wrapper = document.createElement('article');
+      wrapper.className = `message ${role} ${extraClass}`.trim();
+      const meta = document.createElement('div');
+      meta.className = 'message-meta';
+      meta.textContent = role === 'user' ? 'You' : 'Assistant';
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = text;
+      wrapper.append(meta, bubble);
+      messages.append(wrapper);
+      messages.scrollTop = messages.scrollHeight;
+      return wrapper;
+    }
+
+    function setResolvedSkill(value) {
+      resolvedSkill.innerHTML = '';
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = value;
+      resolvedSkill.append(option);
+    }
+
+    function renderTrace(entries) {
+      const trace = document.getElementById('tool-trace');
+      trace.innerHTML = '';
+      if (!entries || entries.length === 0) {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = 'No tool calls';
+        trace.append(chip);
+        return;
+      }
+      for (const entry of entries) {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = `${entry.tool_name} @ ${entry.invoked_at_ms}ms`;
+        trace.append(chip);
+      }
+    }
+
+    function renderTurnDetails(body) {
+      document.getElementById('provider-used').textContent = body.provider || 'unknown';
+      document.getElementById('model-used').textContent = body.model || 'unknown';
+      document.getElementById('event-id').textContent = body.event_id || 'unknown';
+      document.getElementById('score-minutes').textContent = body.score_result?.final_estimated_minutes || 'unknown';
+      document.getElementById('score-json').textContent = JSON.stringify(body.score_result ?? {}, null, 2);
+      document.getElementById('event-json').textContent = JSON.stringify(body.event ?? {}, null, 2);
+      if (body.dashboard_event_url) {
+        document.getElementById('event-link').innerHTML = `<a href="${body.dashboard_event_url}" target="_blank" rel="noreferrer">Open event in dashboard</a>`;
+      } else {
+        document.getElementById('event-link').textContent = 'Dashboard link unavailable for this stack.';
+      }
+      renderTrace(body.tool_trace || []);
+      if (body.skill) setResolvedSkill(body.skill);
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const userPrompt = prompt.value.trim();
+      if (!userPrompt) return;
+      turn += 1;
+      turnIndicator.textContent = `Turn ${turn}`;
+      status.textContent = 'Running turn…';
+      status.className = 'status';
+      send.disabled = true;
+      renderMessage('user', userPrompt);
+      const pending = renderMessage('assistant', 'Working on it…', 'pending');
+      try {
+        const payload = {
+          prompt: userPrompt,
+          provider: provider.value || undefined,
+          skill: skill.value === 'auto' ? undefined : skill.value,
+          turn,
+        };
+        const response = await fetch('/chat', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const body = await response.json();
+        if (!response.ok || body.ok === false) {
+          throw new Error(body.error || body.detail || `HTTP ${response.status}`);
+        }
+        pending.querySelector('.bubble').textContent = body.reply || 'No assistant reply returned.';
+        pending.classList.remove('pending');
+        renderTurnDetails(body);
+        status.textContent = `Turn ${turn} completed.`;
+      } catch (error) {
+        pending.querySelector('.bubble').textContent = error instanceof Error ? error.message : String(error);
+        pending.classList.remove('pending');
+        status.textContent = error instanceof Error ? error.message : String(error);
+        status.className = 'status error';
+      } finally {
+        send.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

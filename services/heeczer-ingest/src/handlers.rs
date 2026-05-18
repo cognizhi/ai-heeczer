@@ -1,5 +1,7 @@
 //! HTTP handlers. See `lib.rs` for the route table.
 
+use std::collections::BTreeMap;
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 use axum::body::{Body, Bytes};
@@ -7,10 +9,13 @@ use axum::extract::{Extension, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Json;
+use heeczer_core::event::RiskClass;
+use heeczer_core::normalize::UNCATEGORIZED;
 use heeczer_core::schema::{EventValidator, Mode};
 use heeczer_core::{
     score, Event, ScoreResult, ScoringProfile, TierSet, SCORING_VERSION, SPEC_VERSION,
 };
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx_core::query::query;
@@ -174,7 +179,7 @@ async fn fetch_existing_score(
     let row: Option<(String,)> = query_as(
         "SELECT result_json FROM heec_scores \
          WHERE workspace_id = ?1 AND event_id = ?2 \
-         ORDER BY created_at DESC LIMIT 1",
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )
     .bind(workspace_id)
     .bind(event_id)
@@ -428,9 +433,8 @@ pub async fn ingest_event(
     let result =
         score(&event, &profile, &tiers, None).map_err(|e| ApiError::Scoring(e.to_string()))?;
 
-    let payload =
-        serde_json::to_string(&body.event).map_err(|e| ApiError::Storage(e.to_string()))?;
-    let payload_hash = hash_api_key(&payload);
+    let (payload, payload_hash, normalized_payload_hash) =
+        persisted_payload_hashes(&body.event, &event, &result.category)?;
 
     if let Some((existing_hash,)) = query_as::<_, (String,)>(
         "SELECT payload_hash FROM heec_events WHERE workspace_id = ?1 AND event_id = ?2",
@@ -441,7 +445,10 @@ pub async fn ingest_event(
     .await
     .map_err(|e| ApiError::Storage(e.to_string()))?
     {
-        if existing_hash == payload_hash || existing_hash.is_empty() {
+        if existing_hash == payload_hash
+            || existing_hash == normalized_payload_hash
+            || existing_hash.is_empty()
+        {
             if let Some(existing_score) =
                 fetch_existing_score(&state, &workspace_id, &event_id).await?
             {
@@ -510,7 +517,10 @@ pub async fn ingest_event(
                 "event_id {event_id} was concurrently written but could not be replayed"
             )));
         };
-        if existing_hash == payload_hash || existing_hash.is_empty() {
+        if existing_hash == payload_hash
+            || existing_hash == normalized_payload_hash
+            || existing_hash.is_empty()
+        {
             if let Some(existing_score) =
                 fetch_existing_score(&state, &workspace_id, &event_id).await?
             {
@@ -649,6 +659,7 @@ pub struct GetEventResponse {
     pub workspace_id: String,
     pub received_at: String,
     pub payload: serde_json::Value,
+    pub latest_score: Option<LatestScoreDetail>,
 }
 
 #[allow(clippy::implicit_hasher)]
@@ -671,8 +682,8 @@ pub async fn get_event(
     .map_err(|e| ApiError::Storage(e.to_string()))?
     .ok_or_else(|| ApiError::NotFound(format!("event {event_id} not found")))?;
 
-    let payload: serde_json::Value =
-        serde_json::from_str(&row.3).unwrap_or(serde_json::Value::Null);
+    let latest_score = latest_score_detail(&state, &workspace_id, &row.0).await?;
+    let payload = normalized_payload_from_storage(&row.3, latest_score.as_ref());
     Ok(Json(GetEventResponse {
         ok: true,
         envelope_version: "1",
@@ -680,6 +691,7 @@ pub async fn get_event(
         workspace_id: row.1,
         received_at: row.2,
         payload,
+        latest_score,
     }))
 }
 
@@ -732,7 +744,7 @@ pub async fn get_event_scores(
         "SELECT scoring_version, scoring_profile_id, final_minutes, final_fec, \
                 confidence, confidence_band, created_at \
          FROM heec_scores WHERE workspace_id = ?1 AND event_id = ?2 \
-         ORDER BY created_at DESC",
+         ORDER BY created_at DESC, rowid DESC",
     )
     .bind(&workspace_id)
     .bind(&event_id)
@@ -759,6 +771,930 @@ pub async fn get_event_scores(
         event_id,
         scores,
     }))
+}
+
+// ─── Dashboard read APIs ────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct LatestScoreDetail {
+    pub scoring_version: String,
+    pub scoring_profile_id: String,
+    pub final_minutes: String,
+    pub final_fec: String,
+    pub confidence: String,
+    pub confidence_band: String,
+    pub created_at: String,
+    pub result_json: serde_json::Value,
+}
+
+#[derive(Serialize)]
+pub struct EventListItem {
+    pub event_id: String,
+    pub workspace_id: String,
+    pub spec_version: String,
+    pub framework_source: String,
+    pub correlation_id: Option<String>,
+    pub received_at: String,
+    pub payload: serde_json::Value,
+    pub latest_score: Option<LatestScoreDetail>,
+}
+
+#[derive(Serialize)]
+pub struct ListEventsResponse {
+    pub ok: bool,
+    pub envelope_version: &'static str,
+    pub workspace_id: String,
+    pub events: Vec<EventListItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Default)]
+struct DashboardBucketAccumulator {
+    tasks: i64,
+    total_minutes: Decimal,
+    total_fec: Decimal,
+}
+
+type LatestScoreDetailRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+type EventListRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+);
+
+#[derive(Serialize)]
+pub struct DashboardTrendBucket {
+    pub day: String,
+    pub tasks: i64,
+    pub total_minutes: String,
+    pub total_fec: String,
+}
+
+#[derive(Serialize)]
+pub struct DashboardLeaderboardRow {
+    pub key: String,
+    pub label: String,
+    pub tasks: i64,
+    pub total_minutes: String,
+    pub total_fec: String,
+}
+
+#[derive(Serialize)]
+pub struct DashboardLeaderboards {
+    pub users: Vec<DashboardLeaderboardRow>,
+    pub teams: Vec<DashboardLeaderboardRow>,
+    pub projects: Vec<DashboardLeaderboardRow>,
+    pub categories: Vec<DashboardLeaderboardRow>,
+    pub frameworks: Vec<DashboardLeaderboardRow>,
+}
+
+#[derive(Serialize)]
+pub struct DashboardSummaryTotals {
+    pub total_tasks: i64,
+    pub total_minutes: String,
+    pub total_fec: String,
+    pub confidence: BTreeMap<String, i64>,
+    pub latest_event_received_at: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct DashboardSummaryResponse {
+    pub ok: bool,
+    pub envelope_version: &'static str,
+    pub workspace_id: String,
+    pub summary: DashboardSummaryTotals,
+    pub trends: Vec<DashboardTrendBucket>,
+    pub leaderboards: DashboardLeaderboards,
+    pub recent_events: Vec<EventListItem>,
+}
+
+#[derive(Serialize)]
+pub struct JobCounts {
+    pub pending: i64,
+    pub running: i64,
+    pub failed: i64,
+    pub dead_letter: i64,
+    pub retries: i64,
+}
+
+#[derive(Serialize)]
+pub struct QueueHealthResponse {
+    pub ok: bool,
+    pub envelope_version: &'static str,
+    pub workspace_id: String,
+    pub worker_mode: &'static str,
+    pub queue_backend: &'static str,
+    pub status: &'static str,
+    pub reason: &'static str,
+    pub job_counts: JobCounts,
+    pub processed_event_count: i64,
+    pub latest_event_received_at: Option<String>,
+    pub latest_score_created_at: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct AdminWorkspace {
+    pub workspace_id: String,
+    pub display_name: String,
+    pub settings: serde_json::Value,
+}
+
+#[derive(Serialize)]
+pub struct AdminScoringConfig {
+    pub scoring_profile_id: String,
+    pub scoring_profile_version: String,
+    pub tier_set_id: String,
+    pub tier_set_version: String,
+    pub currency: String,
+    pub feature_test_orchestration: bool,
+}
+
+#[derive(Serialize)]
+pub struct AuditRow {
+    pub audit_id: String,
+    pub actor: String,
+    pub action: String,
+    pub target_table: Option<String>,
+    pub target_id: Option<String>,
+    pub payload: serde_json::Value,
+    pub created_at: String,
+}
+
+#[derive(Serialize)]
+pub struct AdminStateResponse {
+    pub ok: bool,
+    pub envelope_version: &'static str,
+    pub workspace: AdminWorkspace,
+    pub scoring: AdminScoringConfig,
+    pub audit: Vec<AuditRow>,
+}
+
+#[derive(Deserialize)]
+pub struct PatchAdminWorkspaceBody {
+    pub workspace_id: String,
+    pub display_name: Option<String>,
+    pub daily_event_quota: Option<i64>,
+}
+
+fn parse_limit(params: &std::collections::HashMap<String, String>) -> ApiResult<i64> {
+    match params.get("limit") {
+        Some(raw) => {
+            let parsed = raw
+                .parse::<i64>()
+                .map_err(|_| ApiError::BadRequest("limit must be an integer".into()))?;
+            Ok(parsed.clamp(1, 100))
+        }
+        None => Ok(25),
+    }
+}
+
+fn parse_payload(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap_or(serde_json::Value::Null)
+}
+
+fn normalized_score_category(latest_score: Option<&LatestScoreDetail>) -> Option<String> {
+    latest_score
+        .and_then(|score| score.result_json.get("category"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|category| !category.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn normalized_event_value(event: &Event, normalized_category: &str) -> serde_json::Value {
+    let mut normalized = event.clone();
+    normalized.task.category = Some(normalized_category.to_owned());
+    normalized.metrics.tokens_prompt = Some(normalized.metrics.tokens_prompt.unwrap_or(0));
+    normalized.metrics.tokens_completion = Some(normalized.metrics.tokens_completion.unwrap_or(0));
+    normalized.metrics.tool_call_count = Some(normalized.metrics.tool_call_count.unwrap_or(0));
+    normalized.metrics.workflow_steps = Some(normalized.metrics.workflow_steps.unwrap_or(0));
+    normalized.metrics.retries = Some(normalized.metrics.retries.unwrap_or(0));
+    normalized.metrics.artifact_count = Some(normalized.metrics.artifact_count.unwrap_or(0));
+    normalized.metrics.output_size_proxy =
+        Some(normalized.metrics.output_size_proxy.unwrap_or(0.0));
+
+    let mut context = normalized.context.unwrap_or_default();
+    context.human_in_loop = Some(context.human_in_loop.unwrap_or(false));
+    context.review_required = Some(context.review_required.unwrap_or(false));
+    context.temperature = Some(context.temperature.unwrap_or(0.0));
+    context.risk_class = Some(context.risk_class.unwrap_or(RiskClass::Medium));
+    normalized.context = Some(context);
+
+    serde_json::to_value(normalized).unwrap_or(serde_json::Value::Null)
+}
+
+fn persisted_payload_hashes(
+    raw_event: &serde_json::Value,
+    event: &Event,
+    normalized_category: &str,
+) -> ApiResult<(String, String, String)> {
+    let raw_payload = serde_json::to_string(raw_event)
+        .map_err(|e| ApiError::Storage(format!("serialising raw event: {e}")))?;
+    let normalized_payload =
+        serde_json::to_string(&normalized_event_value(event, normalized_category))
+            .map_err(|e| ApiError::Storage(format!("serialising normalized event: {e}")))?;
+    let raw_payload_hash = hash_api_key(&raw_payload);
+    let normalized_payload_hash = hash_api_key(&normalized_payload);
+    Ok((raw_payload, raw_payload_hash, normalized_payload_hash))
+}
+
+fn normalized_payload_from_storage(
+    raw_payload: &str,
+    latest_score: Option<&LatestScoreDetail>,
+) -> serde_json::Value {
+    let payload = parse_payload(raw_payload);
+    match serde_json::from_value::<Event>(payload.clone()) {
+        Ok(event) => {
+            let normalized_category = normalized_score_category(latest_score)
+                .or_else(|| event.task.category.clone())
+                .unwrap_or_else(|| UNCATEGORIZED.to_owned());
+            normalized_event_value(&event, &normalized_category)
+        }
+        Err(_) => payload,
+    }
+}
+
+fn parse_decimal(raw: &str) -> Decimal {
+    Decimal::from_str(raw).unwrap_or(Decimal::ZERO)
+}
+
+fn format_decimal_sum(value: Decimal) -> String {
+    format!("{value:.4}")
+}
+
+fn encode_event_cursor(received_at: &str, event_id: &str) -> String {
+    format!("{received_at}|{event_id}")
+}
+
+fn decode_event_cursor(raw: &str) -> ApiResult<(String, String)> {
+    raw.split_once('|')
+        .map(|(received_at, event_id)| (received_at.to_owned(), event_id.to_owned()))
+        .filter(|(received_at, event_id)| !received_at.is_empty() && !event_id.is_empty())
+        .ok_or_else(|| ApiError::BadRequest("cursor must be an opaque event cursor".into()))
+}
+
+fn event_category(event: &EventListItem) -> String {
+    normalized_score_category(event.latest_score.as_ref())
+        .or_else(|| {
+            event
+                .payload
+                .get("task")
+                .and_then(|task| task.get("category"))
+                .and_then(|category| category.as_str())
+                .filter(|category| !category.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| UNCATEGORIZED.to_owned())
+}
+
+fn event_project(event: &EventListItem) -> String {
+    event
+        .payload
+        .get("project_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|project| !project.trim().is_empty())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+fn event_identity_dimension(event: &EventListItem, field: &str) -> String {
+    event
+        .payload
+        .get("identity")
+        .and_then(|identity| identity.get(field))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+fn event_day(received_at: &str) -> String {
+    received_at.get(0..10).unwrap_or(received_at).to_owned()
+}
+
+fn add_event_to_bucket(bucket: &mut DashboardBucketAccumulator, event: &EventListItem) {
+    bucket.tasks += 1;
+    if let Some(score) = &event.latest_score {
+        bucket.total_minutes += parse_decimal(&score.final_minutes);
+        bucket.total_fec += parse_decimal(&score.final_fec);
+    }
+}
+
+fn bucket_to_trend(day: String, bucket: &DashboardBucketAccumulator) -> DashboardTrendBucket {
+    DashboardTrendBucket {
+        day,
+        tasks: bucket.tasks,
+        total_minutes: format_decimal_sum(bucket.total_minutes),
+        total_fec: format_decimal_sum(bucket.total_fec),
+    }
+}
+
+fn bucket_to_leaderboard_row(
+    key: String,
+    bucket: &DashboardBucketAccumulator,
+) -> DashboardLeaderboardRow {
+    DashboardLeaderboardRow {
+        label: key.clone(),
+        key,
+        tasks: bucket.tasks,
+        total_minutes: format_decimal_sum(bucket.total_minutes),
+        total_fec: format_decimal_sum(bucket.total_fec),
+    }
+}
+
+async fn latest_score_detail(
+    state: &AppState,
+    workspace_id: &str,
+    event_id: &str,
+) -> ApiResult<Option<LatestScoreDetail>> {
+    let row: Option<LatestScoreDetailRow> = query_as(
+        "SELECT scoring_version, scoring_profile_id, final_minutes, final_fec, \
+                confidence, confidence_band, created_at, result_json \
+         FROM heec_scores WHERE workspace_id = ?1 AND event_id = ?2 \
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(workspace_id)
+    .bind(event_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    Ok(row.map(|r| LatestScoreDetail {
+        scoring_version: r.0,
+        scoring_profile_id: r.1,
+        final_minutes: r.2,
+        final_fec: r.3,
+        confidence: r.4,
+        confidence_band: r.5,
+        created_at: r.6,
+        result_json: parse_payload(&r.7),
+    }))
+}
+
+#[allow(clippy::implicit_hasher)]
+pub async fn list_events(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<ListEventsResponse>> {
+    let workspace_id = workspace_from_query(&auth, &params)?;
+    let limit = parse_limit(&params)?;
+    let rows = if let Some(cursor) = params.get("cursor") {
+        let (cursor_received_at, cursor_event_id) = decode_event_cursor(cursor)?;
+        query_as::<
+            _,
+            (
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                String,
+            ),
+        >(
+            "SELECT event_id, workspace_id, spec_version, framework_source, correlation_id, \
+                    received_at, payload \
+             FROM heec_events \
+             WHERE workspace_id = ?1 \
+               AND (received_at < ?2 OR (received_at = ?2 AND event_id < ?3)) \
+             ORDER BY received_at DESC, event_id DESC LIMIT ?4",
+        )
+        .bind(&workspace_id)
+        .bind(&cursor_received_at)
+        .bind(&cursor_event_id)
+        .bind(limit + 1)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::Storage(e.to_string()))?
+    } else {
+        query_as::<
+            _,
+            (
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                String,
+            ),
+        >(
+            "SELECT event_id, workspace_id, spec_version, framework_source, correlation_id, \
+                    received_at, payload \
+             FROM heec_events \
+             WHERE workspace_id = ?1 \
+             ORDER BY received_at DESC, event_id DESC LIMIT ?2",
+        )
+        .bind(&workspace_id)
+        .bind(limit + 1)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::Storage(e.to_string()))?
+    };
+
+    let has_next = i64::try_from(rows.len()).unwrap_or_default() > limit;
+    let mut events = Vec::new();
+    for row in rows.into_iter().take(usize::try_from(limit).unwrap_or(25)) {
+        let latest_score = latest_score_detail(&state, &workspace_id, &row.0).await?;
+        events.push(EventListItem {
+            event_id: row.0,
+            workspace_id: row.1,
+            spec_version: row.2,
+            framework_source: row.3,
+            correlation_id: row.4,
+            received_at: row.5,
+            payload: normalized_payload_from_storage(&row.6, latest_score.as_ref()),
+            latest_score,
+        });
+    }
+    let next_cursor = has_next
+        .then(|| {
+            events
+                .last()
+                .map(|event| encode_event_cursor(&event.received_at, &event.event_id))
+        })
+        .flatten();
+
+    Ok(Json(ListEventsResponse {
+        ok: true,
+        envelope_version: "1",
+        workspace_id,
+        events,
+        next_cursor,
+    }))
+}
+
+#[allow(clippy::implicit_hasher)]
+pub async fn dashboard_summary(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<DashboardSummaryResponse>> {
+    let workspace_id = workspace_from_query(&auth, &params)?;
+    let (total_tasks, latest_event_received_at): (i64, Option<String>) =
+        query_as("SELECT COUNT(*), MAX(received_at) FROM heec_events WHERE workspace_id = ?1")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    let all_events = list_all_events_for_summary(&state, &workspace_id).await?;
+
+    let mut total_minutes = Decimal::ZERO;
+    let mut total_fec = Decimal::ZERO;
+    let mut confidence = BTreeMap::from([
+        ("High".to_string(), 0_i64),
+        ("Medium".to_string(), 0_i64),
+        ("Low".to_string(), 0_i64),
+        ("VeryLow".to_string(), 0_i64),
+    ]);
+    let mut trends = BTreeMap::<String, DashboardBucketAccumulator>::new();
+    let mut users = BTreeMap::<String, DashboardBucketAccumulator>::new();
+    let mut teams = BTreeMap::<String, DashboardBucketAccumulator>::new();
+    let mut projects = BTreeMap::<String, DashboardBucketAccumulator>::new();
+    let mut categories = BTreeMap::<String, DashboardBucketAccumulator>::new();
+    let mut frameworks = BTreeMap::<String, DashboardBucketAccumulator>::new();
+    for event in &all_events {
+        add_event_to_bucket(
+            trends.entry(event_day(&event.received_at)).or_default(),
+            event,
+        );
+        add_event_to_bucket(categories.entry(event_category(event)).or_default(), event);
+        add_event_to_bucket(
+            users
+                .entry(event_identity_dimension(event, "user_id"))
+                .or_default(),
+            event,
+        );
+        add_event_to_bucket(
+            teams
+                .entry(event_identity_dimension(event, "team_id"))
+                .or_default(),
+            event,
+        );
+        add_event_to_bucket(projects.entry(event_project(event)).or_default(), event);
+        add_event_to_bucket(
+            frameworks
+                .entry(event.framework_source.clone())
+                .or_default(),
+            event,
+        );
+        if let Some(score) = &event.latest_score {
+            total_minutes += parse_decimal(&score.final_minutes);
+            total_fec += parse_decimal(&score.final_fec);
+            *confidence.entry(score.confidence_band.clone()).or_insert(0) += 1;
+        }
+    }
+    let trends = trends
+        .into_iter()
+        .rev()
+        .map(|(day, bucket)| bucket_to_trend(day, &bucket))
+        .collect();
+    let mut user_rows = users
+        .into_iter()
+        .map(|(key, bucket)| bucket_to_leaderboard_row(key, &bucket))
+        .collect::<Vec<_>>();
+    user_rows.sort_by(|left, right| right.tasks.cmp(&left.tasks).then(left.key.cmp(&right.key)));
+    user_rows.truncate(10);
+    let mut team_rows = teams
+        .into_iter()
+        .map(|(key, bucket)| bucket_to_leaderboard_row(key, &bucket))
+        .collect::<Vec<_>>();
+    team_rows.sort_by(|left, right| right.tasks.cmp(&left.tasks).then(left.key.cmp(&right.key)));
+    team_rows.truncate(10);
+    let mut project_rows = projects
+        .into_iter()
+        .map(|(key, bucket)| bucket_to_leaderboard_row(key, &bucket))
+        .collect::<Vec<_>>();
+    project_rows.sort_by(|left, right| right.tasks.cmp(&left.tasks).then(left.key.cmp(&right.key)));
+    project_rows.truncate(10);
+    let mut category_rows = categories
+        .into_iter()
+        .map(|(key, bucket)| bucket_to_leaderboard_row(key, &bucket))
+        .collect::<Vec<_>>();
+    category_rows
+        .sort_by(|left, right| right.tasks.cmp(&left.tasks).then(left.key.cmp(&right.key)));
+    category_rows.truncate(10);
+    let mut framework_rows = frameworks
+        .into_iter()
+        .map(|(key, bucket)| bucket_to_leaderboard_row(key, &bucket))
+        .collect::<Vec<_>>();
+    framework_rows
+        .sort_by(|left, right| right.tasks.cmp(&left.tasks).then(left.key.cmp(&right.key)));
+    framework_rows.truncate(10);
+
+    let recent = list_events_for_summary(&state, &workspace_id, 10).await?;
+
+    Ok(Json(DashboardSummaryResponse {
+        ok: true,
+        envelope_version: "1",
+        workspace_id,
+        summary: DashboardSummaryTotals {
+            total_tasks,
+            total_minutes: format_decimal_sum(total_minutes),
+            total_fec: format_decimal_sum(total_fec),
+            confidence,
+            latest_event_received_at,
+        },
+        trends,
+        leaderboards: DashboardLeaderboards {
+            users: user_rows,
+            teams: team_rows,
+            projects: project_rows,
+            categories: category_rows,
+            frameworks: framework_rows,
+        },
+        recent_events: recent,
+    }))
+}
+
+async fn list_all_events_for_summary(
+    state: &AppState,
+    workspace_id: &str,
+) -> ApiResult<Vec<EventListItem>> {
+    let rows = query_as::<_, EventListRow>(
+        "SELECT event_id, workspace_id, spec_version, framework_source, correlation_id, \
+                received_at, payload \
+         FROM heec_events WHERE workspace_id = ?1 \
+         ORDER BY received_at DESC, event_id DESC",
+    )
+    .bind(workspace_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    event_rows_to_items(state, workspace_id, rows).await
+}
+
+async fn list_events_for_summary(
+    state: &AppState,
+    workspace_id: &str,
+    limit: i64,
+) -> ApiResult<Vec<EventListItem>> {
+    let rows = query_as::<_, EventListRow>(
+        "SELECT event_id, workspace_id, spec_version, framework_source, correlation_id, \
+                received_at, payload \
+         FROM heec_events WHERE workspace_id = ?1 \
+         ORDER BY received_at DESC, event_id DESC LIMIT ?2",
+    )
+    .bind(workspace_id)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    event_rows_to_items(state, workspace_id, rows).await
+}
+
+async fn event_rows_to_items(
+    state: &AppState,
+    workspace_id: &str,
+    rows: Vec<EventListRow>,
+) -> ApiResult<Vec<EventListItem>> {
+    let mut events = Vec::new();
+    for row in rows {
+        let latest_score = latest_score_detail(state, workspace_id, &row.0).await?;
+        events.push(EventListItem {
+            event_id: row.0,
+            workspace_id: row.1,
+            spec_version: row.2,
+            framework_source: row.3,
+            correlation_id: row.4,
+            received_at: row.5,
+            payload: normalized_payload_from_storage(&row.6, latest_score.as_ref()),
+            latest_score,
+        });
+    }
+    Ok(events)
+}
+
+#[allow(clippy::implicit_hasher)]
+pub async fn queue_health(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<QueueHealthResponse>> {
+    let workspace_id = workspace_from_query(&auth, &params)?;
+    let (pending,): (i64,) =
+        query_as("SELECT COUNT(*) FROM heec_jobs WHERE workspace_id = ?1 AND state = 'pending'")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let (running,): (i64,) =
+        query_as("SELECT COUNT(*) FROM heec_jobs WHERE workspace_id = ?1 AND state = 'running'")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let (failed,): (i64,) =
+        query_as("SELECT COUNT(*) FROM heec_jobs WHERE workspace_id = ?1 AND state = 'failed'")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let (dead_letter,): (i64,) = query_as(
+        "SELECT COUNT(*) FROM heec_jobs WHERE workspace_id = ?1 AND state = 'dead_letter'",
+    )
+    .bind(&workspace_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let (retries,): (i64,) =
+        query_as("SELECT COALESCE(SUM(attempts), 0) FROM heec_jobs WHERE workspace_id = ?1")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let (processed_event_count, latest_event_received_at): (i64, Option<String>) =
+        query_as("SELECT COUNT(*), MAX(received_at) FROM heec_events WHERE workspace_id = ?1")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let (latest_score_created_at,): (Option<String>,) =
+        query_as("SELECT MAX(created_at) FROM heec_scores WHERE workspace_id = ?1")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    Ok(Json(QueueHealthResponse {
+        ok: true,
+        envelope_version: "1",
+        workspace_id,
+        worker_mode: "direct",
+        queue_backend: "none",
+        status: "direct",
+        reason: "HTTP ingest scores synchronously; no async queue worker is attached to this local read API.",
+        job_counts: JobCounts {
+            pending,
+            running,
+            failed,
+            dead_letter,
+            retries,
+        },
+        processed_event_count,
+        latest_event_received_at,
+        latest_score_created_at,
+    }))
+}
+
+fn parse_settings(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw)
+        .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::default()))
+}
+
+async fn admin_state_for_workspace(
+    state: &AppState,
+    workspace_id: &str,
+) -> ApiResult<AdminStateResponse> {
+    let row: Option<(String, String, String)> = query_as(
+        "SELECT workspace_id, display_name, settings_json \
+         FROM heec_workspaces WHERE workspace_id = ?1",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    let profile = ScoringProfile::default_v1();
+    let tiers = TierSet::default_v1();
+    let audit_rows = query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+        ),
+    >(
+        "SELECT audit_id, actor, action, target_table, target_id, payload_json, created_at \
+         FROM heec_audit_log WHERE workspace_id = ?1 \
+         ORDER BY created_at DESC LIMIT 25",
+    )
+    .bind(workspace_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    let (workspace_id, display_name, settings_json) = row.unwrap_or_else(|| {
+        (
+            workspace_id.to_owned(),
+            workspace_id.to_owned(),
+            "{}".to_string(),
+        )
+    });
+
+    Ok(AdminStateResponse {
+        ok: true,
+        envelope_version: "1",
+        workspace: AdminWorkspace {
+            workspace_id,
+            display_name,
+            settings: parse_settings(&settings_json),
+        },
+        scoring: AdminScoringConfig {
+            scoring_profile_id: profile.profile_id,
+            scoring_profile_version: profile.version,
+            tier_set_id: tiers.tier_set_id,
+            tier_set_version: tiers.version,
+            currency: tiers.currency,
+            feature_test_orchestration: state.features.test_orchestration,
+        },
+        audit: audit_rows
+            .into_iter()
+            .map(|row| AuditRow {
+                audit_id: row.0,
+                actor: row.1,
+                action: row.2,
+                target_table: row.3,
+                target_id: row.4,
+                payload: parse_payload(&row.5),
+                created_at: row.6,
+            })
+            .collect(),
+    })
+}
+
+#[allow(clippy::implicit_hasher)]
+pub async fn admin_state(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<AdminStateResponse>> {
+    let workspace_id = workspace_from_query(&auth, &params)?;
+    Ok(Json(
+        admin_state_for_workspace(&state, &workspace_id).await?,
+    ))
+}
+
+fn require_admin_header(headers: &HeaderMap) -> ApiResult<()> {
+    if headers
+        .get("x-heeczer-admin")
+        .and_then(|value| value.to_str().ok())
+        == Some("1")
+    {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(
+            "x-heeczer-admin header required for admin write endpoints".into(),
+        ))
+    }
+}
+
+pub async fn patch_admin_workspace(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
+    Json(body): Json<PatchAdminWorkspaceBody>,
+) -> ApiResult<Json<AdminStateResponse>> {
+    if !state.features.test_orchestration {
+        return Err(ApiError::Forbidden(
+            "admin write endpoints require the local test orchestration feature".into(),
+        ));
+    }
+    require_admin_header(&headers)?;
+    let workspace_id = workspace_from_body(&auth, &body.workspace_id)?;
+    ensure_workspace(&state.pool, &workspace_id).await?;
+
+    let row: (String, String) =
+        query_as("SELECT display_name, settings_json FROM heec_workspaces WHERE workspace_id = ?1")
+            .bind(&workspace_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    let display_name_changed = body.display_name.is_some();
+    let requested_quota = body.daily_event_quota;
+    let display_name = match body.display_name {
+        Some(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || trimmed.len() > 128 {
+                return Err(ApiError::BadRequest(
+                    "display_name must be 1-128 characters".into(),
+                ));
+            }
+            trimmed.to_owned()
+        }
+        None => row.0,
+    };
+
+    let mut settings = parse_settings(&row.1);
+    if let Some(quota) = requested_quota {
+        if quota < -1 {
+            return Err(ApiError::BadRequest(
+                "daily_event_quota must be -1 or greater".into(),
+            ));
+        }
+        if !settings.is_object() {
+            settings = serde_json::Value::Object(serde_json::Map::default());
+        }
+        settings
+            .as_object_mut()
+            .expect("settings is object")
+            .insert("daily_event_quota".into(), serde_json::json!(quota));
+    }
+    let settings_json = serde_json::to_string(&settings)
+        .map_err(|e| ApiError::Storage(format!("serialising workspace settings: {e}")))?;
+
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Storage(e.to_string()))?;
+    query(
+        "UPDATE heec_workspaces SET display_name = ?1, settings_json = ?2 \
+         WHERE workspace_id = ?3",
+    )
+    .bind(&display_name)
+    .bind(&settings_json)
+    .bind(&workspace_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    let audit_payload = serde_json::json!({
+        "display_name_changed": display_name_changed,
+        "daily_event_quota": requested_quota,
+    });
+    query(
+        "INSERT INTO heec_audit_log \
+         (audit_id, workspace_id, actor, action, target_table, target_id, payload_json) \
+         VALUES (?1, ?2, ?3, 'admin_workspace_updated', 'heec_workspaces', ?4, ?5)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&workspace_id)
+    .bind(&auth.api_key_id)
+    .bind(&workspace_id)
+    .bind(serde_json::to_string(&audit_payload).unwrap_or_else(|_| "{}".to_string()))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Storage(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Storage(e.to_string()))?;
+
+    Ok(Json(
+        admin_state_for_workspace(&state, &workspace_id).await?,
+    ))
 }
 
 // ─── POST /v1/events:batch ──────────────────────────────────────────────────
@@ -856,7 +1792,7 @@ pub async fn ingest_batch(
 
     // Validate + score each event (outside the transaction).
     let mut results: Vec<BatchResult> = Vec::with_capacity(body.events.len());
-    let mut to_persist: Vec<(String, serde_json::Value, Event, ScoreResult, String)> = Vec::new();
+    let mut to_persist: Vec<(String, String, Event, ScoreResult, String, String)> = Vec::new();
 
     for raw_event in &body.events {
         let mut raw_event = raw_event.clone();
@@ -898,9 +1834,8 @@ pub async fn ingest_batch(
         match score(&event, &profile, &tiers, None) {
             Ok(r) => {
                 let eid = event.event_id.clone();
-                let payload = serde_json::to_string(&raw_event)
-                    .map_err(|e| ApiError::Storage(e.to_string()))?;
-                let payload_hash = hash_api_key(&payload);
+                let (payload, payload_hash, normalized_payload_hash) =
+                    persisted_payload_hashes(&raw_event, &event, &r.category)?;
                 if let Some((existing_hash,)) = query_as::<_, (String,)>(
                     "SELECT payload_hash FROM heec_events \
                      WHERE workspace_id = ?1 AND event_id = ?2",
@@ -911,7 +1846,10 @@ pub async fn ingest_batch(
                 .await
                 .map_err(|e| ApiError::Storage(e.to_string()))?
                 {
-                    if existing_hash == payload_hash || existing_hash.is_empty() {
+                    if existing_hash == payload_hash
+                        || existing_hash == normalized_payload_hash
+                        || existing_hash.is_empty()
+                    {
                         results.push(BatchResult {
                             event_id: eid,
                             ok: true,
@@ -930,7 +1868,14 @@ pub async fn ingest_batch(
                     }
                     continue;
                 }
-                to_persist.push((eid, raw_event, event, r, payload_hash));
+                to_persist.push((
+                    eid,
+                    payload,
+                    event,
+                    r,
+                    payload_hash,
+                    normalized_payload_hash,
+                ));
             }
             Err(e) => {
                 results.push(BatchResult {
@@ -958,9 +1903,8 @@ pub async fn ingest_batch(
             .await
             .map_err(|e| ApiError::Storage(e.to_string()))?;
 
-        for (event_id, raw, event, result, payload_hash) in &to_persist {
-            let payload =
-                serde_json::to_string(raw).map_err(|e| ApiError::Storage(e.to_string()))?;
+        for (event_id, payload, event, result, payload_hash, normalized_payload_hash) in &to_persist
+        {
             let result_json =
                 serde_json::to_string(result).map_err(|e| ApiError::Storage(e.to_string()))?;
 
@@ -974,7 +1918,7 @@ pub async fn ingest_batch(
             .bind(&result.spec_version)
             .bind(event.framework_source.as_str())
             .bind(event.correlation_id.as_deref())
-            .bind(&payload)
+            .bind(payload)
             .bind(payload_hash)
             .execute(&mut *tx)
             .await
@@ -991,7 +1935,9 @@ pub async fn ingest_batch(
                 .await
                 .map_err(|e| ApiError::Storage(e.to_string()))?;
                 if existing_hash.as_ref().is_some_and(|(existing_hash,)| {
-                    existing_hash == payload_hash || existing_hash.is_empty()
+                    existing_hash == payload_hash
+                        || existing_hash == normalized_payload_hash
+                        || existing_hash.is_empty()
                 }) {
                     results.push(BatchResult {
                         event_id: event_id.clone(),

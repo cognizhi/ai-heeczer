@@ -38,7 +38,7 @@ HEECZER_AUTH__ENABLED=false cargo run -p heeczer-ingest
 - **Port 8080** available on localhost (for HTTP examples).
 - **`HEECZER_API_KEY`**: optional only when `HEECZER_AUTH__ENABLED=false`;
   otherwise set it to a valid key sent as `x-heeczer-api-key`.
-- **Per-language runtimes**: Node ≥ 20, Python ≥ 3.11, Go ≥ 1.22, Java ≥ 17.
+- **Per-language runtimes**: Node ≥ 20, Python ≥ 3.11, Go ≥ 1.22, Java ≥ 21.
 
 In a separate terminal, set `HEECZER_BASE_URL` if the service is not on
 the default port and run any example above.

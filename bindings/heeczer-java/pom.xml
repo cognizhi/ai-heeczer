@@ -31,7 +31,7 @@
   </scm>
 
   <properties>
-    <maven.compiler.release>17</maven.compiler.release>
+    <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <jackson.version>2.17.2</jackson.version>
     <junit.version>5.11.0</junit.version>
@@ -46,7 +46,7 @@
   </properties>
 
   <dependencies>
-    <!-- JSON only; the native bridge uses reflective java.lang.foreign calls so Java 17 compilation stays intact. -->
+    <!-- JSON only; the native bridge uses reflective java.lang.foreign calls so Java 21 compilation stays intact. -->
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>

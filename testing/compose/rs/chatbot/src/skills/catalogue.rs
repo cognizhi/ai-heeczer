@@ -11,13 +11,14 @@ pub struct SkillFixture {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MockScriptStep {
     pub tool: String,
+    #[serde(default)]
+    pub stub_output: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExpectedEvent {
     pub task: serde_json::Value,
     pub metrics: serde_json::Value,
-    pub context: serde_json::Value,
 }
 
 pub fn normalize_skill(raw_skill: Option<&str>) -> String {

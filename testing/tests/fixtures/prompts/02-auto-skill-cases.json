@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "prompt_id": "auto-code-gen",
+      "prompt": "Write an API client for this service and include a small diff for the generated files.",
+      "expected_skill": "code_gen"
+    },
+    {
+      "prompt_id": "auto-ci-triage",
+      "prompt": "Debug the failing CI job and propose the smallest patch that would unblock the pipeline.",
+      "expected_skill": "ci_triage"
+    },
+    {
+      "prompt_id": "auto-rca",
+      "prompt": "Find the root cause of this production incident and summarize the evidence chain.",
+      "expected_skill": "rca"
+    },
+    {
+      "prompt_id": "auto-doc-summary",
+      "prompt": "Summarize this design doc for an engineering lead and call out the main tradeoffs.",
+      "expected_skill": "doc_summary"
+    },
+    {
+      "prompt_id": "auto-compliance",
+      "prompt": "Review this compliance decision and flag the risk boundaries we should document.",
+      "expected_skill": "compliance"
+    },
+    {
+      "prompt_id": "auto-architecture",
+      "prompt": "Evaluate this architecture plan and identify the highest-risk system interactions.",
+      "expected_skill": "architecture"
+    }
+  ]
+}

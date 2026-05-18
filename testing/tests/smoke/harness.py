@@ -13,6 +13,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE_DIR = ROOT / "testing" / "tests" / "fixtures" / "skills"
 PROMPT_FIXTURE = ROOT / "testing" / "tests" / "fixtures" / "prompts" / "01-summarize.json"
+AUTO_PROMPT_FIXTURE = ROOT / "testing" / "tests" / "fixtures" / "prompts" / "02-auto-skill-cases.json"
+PROVIDER_FIXTURE_DIR = ROOT / "testing" / "tests" / "fixtures" / "providers"
 
 SKILLS = [
     "code_gen",
@@ -69,6 +71,21 @@ def prompt_text() -> str:
         return json.load(fh)["prompt"]
 
 
+def auto_prompt_cases() -> list[dict[str, str]]:
+    with AUTO_PROMPT_FIXTURE.open(encoding="utf-8") as fh:
+        return json.load(fh)["cases"]
+
+
+def provider_payload_cases() -> list[dict[str, Any]]:
+    cases: list[dict[str, Any]] = []
+    for path in sorted(PROVIDER_FIXTURE_DIR.glob("*.json")):
+        with path.open(encoding="utf-8") as fh:
+            fixture = json.load(fh)
+        fixture["fixture_name"] = path.stem
+        cases.append(fixture)
+    return cases
+
+
 def require_stack_up(sdk: str) -> dict[str, Any]:
     cfg = SDK_CONFIG[sdk]
     ingest_url = f"http://127.0.0.1:{cfg['ingest_port']}/v1/ready"
@@ -101,17 +118,19 @@ def require_stack_up(sdk: str) -> dict[str, Any]:
     return cfg
 
 
-def run_chat_turn(sdk: str, skill: str) -> dict[str, Any]:
+def run_chat_turn(sdk: str, *, prompt: str, skill: str | None) -> dict[str, Any]:
     cfg = require_stack_up(sdk)
+    payload: dict[str, Any] = {"prompt": prompt, "provider": "mock"}
+    if skill is not None:
+        payload["skill"] = skill
     resp = httpx.post(
         f"http://127.0.0.1:{cfg['api_port']}/chat",
-        json={"skill": skill, "prompt": prompt_text(), "provider": "mock"},
+        json=payload,
         timeout=15,
     )
     resp.raise_for_status()
     body = resp.json()
     assert body["ok"] is True
-    assert body["skill"] == skill
     assert body["event_id"]
     assert body["event"]["event_id"] == body["event_id"]
     assert "score_result" in body
@@ -158,15 +177,24 @@ def fetch_scoring_version(sdk: str) -> str:
     return resp.json()["scoring_version"]
 
 
-def assert_event_matches_fixture(event: dict[str, Any], fixture: dict[str, Any], sdk: str) -> None:
+def assert_event_matches_fixture(
+    event: dict[str, Any], fixture: dict[str, Any], sdk: str, *, prompt: str, assistant_text: str, turn: int = 1
+) -> None:
     assert_no_raw_content(event)
+    assert_text_absent(event, prompt, "user prompt")
+    assert_text_absent(event, assistant_text, "assistant reply")
     expected = fixture["expected_event"]
     assert event["spec_version"] == "1.0"
     assert event["framework_source"] == f"chatbot-{sdk}"
     assert event["workspace_id"] == SDK_CONFIG[sdk]["workspace_id"]
+    assert event["correlation_id"].endswith(f":{turn}")
+    assert event["identity"]["team_id"] == "local-sdk-stacks"
+    assert event["identity"]["user_id"]
     assert event["task"]["category"] == expected["task"]["category"]
     assert event["task"]["sub_category"] == expected["task"]["sub_category"]
     assert event["task"]["outcome"] == expected["task"]["outcome"]
+    assert fixture["skill"] in event["task"]["name"]
+    assert prompt not in event["task"]["name"]
 
     metrics = event["metrics"]
     expected_metrics = expected["metrics"]
@@ -188,7 +216,14 @@ def assert_event_matches_fixture(event: dict[str, Any], fixture: dict[str, Any],
     assert meta["sdk_language"] == expected_language
     assert meta["scoring_profile"] == "default"
     assert meta["extensions"]["chatbot.skill"] == fixture["skill"]
+    assert meta["extensions"]["chatbot.turn"] == turn
     assert meta["extensions"]["chatbot.tool_trace"] == [step["tool"] for step in fixture["mock_script"]]
+    assert meta["extensions"]["chatbot.provider"] == "mock"
+    assert meta["extensions"]["chatbot.model"] == "mock-script/v1"
+    assert len(meta["extensions"]["chatbot.user_sha256"]) == 64
+    assert len(meta["extensions"]["chatbot.assistant_sha256"]) == 64
+    assert meta["extensions"]["chatbot.user_chars"] == len(prompt)
+    assert meta["extensions"]["chatbot.assistant_chars"] > 0
 
 
 def assert_no_raw_content(value: Any) -> None:
@@ -201,11 +236,26 @@ def assert_no_raw_content(value: Any) -> None:
             assert_no_raw_content(child)
 
 
+def assert_text_absent(value: Any, forbidden: str, label: str) -> None:
+    if not forbidden:
+        return
+    if isinstance(value, dict):
+        for child in value.values():
+            assert_text_absent(child, forbidden, label)
+    elif isinstance(value, list):
+        for child in value:
+            assert_text_absent(child, forbidden, label)
+    elif isinstance(value, str):
+        assert forbidden not in value, f"raw {label} leaked into persisted event"
+
+
 def run_skill_case(sdk: str, skill: str) -> dict[str, Any]:
     fixture = load_skill_fixture(skill)
-    body = run_chat_turn(sdk, skill)
+    prompt = prompt_text()
+    body = run_chat_turn(sdk, prompt=prompt, skill=skill)
+    assert body["skill"] == skill
     persisted = fetch_persisted_event(sdk, body["event_id"])
-    assert_event_matches_fixture(persisted, fixture, sdk)
+    assert_event_matches_fixture(persisted, fixture, sdk, prompt=prompt, assistant_text=body["reply"])
     score = body["score_result"]
     assert score["scoring_version"] == fetch_scoring_version(sdk)
     scores = fetch_persisted_scores(sdk, body["event_id"])
@@ -220,6 +270,35 @@ def run_skill_case(sdk: str, skill: str) -> dict[str, Any]:
     assert Decimal(persisted_score["final_fec"]) == Decimal(str(raw_fec))
     assert Decimal(persisted_score["final_minutes"]) == Decimal(str(score["final_estimated_minutes"]))
     return body
+
+
+def run_auto_skill_case(sdk: str, prompt_case: dict[str, str]) -> dict[str, Any]:
+    fixture = load_skill_fixture(prompt_case["expected_skill"])
+    body = run_chat_turn(sdk, prompt=prompt_case["prompt"], skill=None)
+    assert body["skill"] == prompt_case["expected_skill"]
+    persisted = fetch_persisted_event(sdk, body["event_id"])
+    assert_event_matches_fixture(
+        persisted, fixture, sdk, prompt=prompt_case["prompt"], assistant_text=body["reply"]
+    )
+    return body
+
+
+def run_provider_payload_case(sdk: str, provider_case: dict[str, Any]) -> None:
+    cfg = require_stack_up(sdk)
+    resp = httpx.post(
+        f"http://127.0.0.1:{cfg['api_port']}/provider-fixture-check",
+        json={"provider_fixture": provider_case["fixture_name"]},
+        timeout=5,
+    )
+    resp.raise_for_status()
+    body = resp.json()
+    expected = provider_case["expected"]
+    assert body["ok"] is True
+    assert body["provider"] == provider_case["provider"]
+    assert body["text"] == expected["text"]
+    assert body["tool_names"] == expected["tool_names"]
+    assert body["prompt_tokens"] == expected["prompt_tokens"]
+    assert body["completion_tokens"] == expected["completion_tokens"]
 
 
 def score_fec(body: dict[str, Any]) -> Decimal:

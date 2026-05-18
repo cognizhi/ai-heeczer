@@ -2,6 +2,8 @@ import Link from "next/link";
 
 import { canAdmin, getDashboardSession } from "@/lib/session";
 
+export const dynamic = "force-dynamic";
+
 const metrics = [
   {
     name: "total_items",

@@ -105,7 +105,13 @@ make smoke-test-js
 ```
 
 Each SDK has its own port band, so `js`, `py`, `pydanticai`, `go`, `java`, and
-`rs` stacks can run side by side when your machine has enough room.
+`rs` stacks can run side by side when your machine has enough room. Each
+`make start-test-<sdk>` run now prints the localhost URLs and ports for the
+started stack surfaces. The stack dashboard reads live ingest data through
+server-side routes and same-origin proxy handlers for admin, queue, re-score,
+and test-orchestration actions; persisted events keep privacy-safe hashes,
+character counts, provider/model labels, and tool traces rather than raw chat
+text.
 
 ## Language SDKs
 
@@ -151,6 +157,9 @@ starting with [`docs/architecture/system-overview.md`](docs/architecture/system-
 | ---------------- | -------------------------------------------- |
 | `core/`          | Rust core, C ABI, storage, CLI               |
 | `core/schema/`   | JSON schemas + golden fixtures               |
+| `services/`      | Ingestion service runtime                    |
+| `dashboard/`     | Next.js dashboard and admin console          |
+| `testing/`       | Local per-SDK sandbox stacks and smoke tests |
 | `docs/research/` | Scoring model paper and calibration analysis |
 | `docs/adr/`      | Architecture Decision Records                |
 | `docs/plan/`     | Implementation plans 0000–0016               |

@@ -5,7 +5,7 @@ Java client for the [ai-heeczer](https://github.com/cognizhi/ai-heeczer) ingesti
 > ⚠️ Pre-1.0 surface. The HTTP envelope contract (envelope_version `1`) is
 > stable; the typed wrapper API may evolve until we ship `1.0.0`.
 
-Requires Java 17+ for HTTP mode. Native mode uses the JDK Foreign Function & Memory API at runtime and requires JDK 22+ plus a resolvable `heeczer_core_c` native library.
+Requires Java 21+ for HTTP mode. Native mode uses the JDK Foreign Function & Memory API at runtime and requires JDK 22+ plus a resolvable `heeczer_core_c` native library.
 
 ## Install
 

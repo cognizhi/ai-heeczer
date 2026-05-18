@@ -1,7 +1,7 @@
 # Data model
 
 > Status: foundation slice. Updated each plan increment.
-> Last reviewed: 2026-04-24. Owner: Tech Lead + Security Engineer.
+> Last reviewed: 2026-05-18. Owner: Tech Lead + Security Engineer.
 
 ai-heeczer uses an **append-only, workspace-scoped event and score model**.
 Events are immutable once written; scores are immutable per `(workspace_id, event_id, scoring_version, scoring_profile_id, profile_version)`.
@@ -182,6 +182,32 @@ erDiagram
 ---
 
 ## Key design decisions
+
+### Dashboard read contract
+
+Dashboard reads are workspace-scoped HTTP projections over the append-only
+tables; they do not introduce mutable dashboard-specific storage.
+
+| Endpoint                    | Backing tables                                         | Contract notes                                                                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/events`            | `heec_events`, `heec_scores`                           | Newest-first, `limit` capped at 100, optional cursor, includes the normalized event payload and latest score `result_json`.                                                                    |
+| `GET /v1/dashboard/summary` | `heec_events`, `heec_scores`                           | Returns aggregate totals, confidence counts, trend buckets, PRD §21 leaderboards by user/team/project/framework/category, and recent events. Score totals use only the latest score per event. |
+| `GET /v1/queue/health`      | `heec_jobs`, `heec_events`, `heec_scores`              | Local SQLite/direct mode reports `queue_backend=none`, `worker_mode=direct`, status/reason hints, and recent ingest/score activity.                                                            |
+| `GET /v1/admin/state`       | `heec_workspaces`, `heec_audit_log`, embedded defaults | Shows workspace settings, effective default scoring/tier identifiers, feature flags, and recent audit rows.                                                                                    |
+| `PATCH /v1/admin/workspace` | `heec_workspaces`, `heec_audit_log`                    | Updates only local workspace display/settings fields and appends `admin_workspace_updated`; events and scores remain append-only.                                                              |
+
+All responses use the [ADR-0011](../adr/0011-c-abi-envelope.md)-style envelope (`ok`, `envelope_version`) and
+workspace scoping follows the same authenticated-workspace checks as ingest.
+Decimal score values remain strings when sourced from `heec_scores`.
+
+### Local chatbot trace metadata
+
+Plan 0016 local SDK stacks persist only privacy-safe chatbot trace metadata in
+`heec_events.payload.meta.extensions`: selected skill, turn number,
+provider/model labels, `chatbot.tool_trace`, SHA-256 hashes of user and
+assistant text, and character counts. Raw user prompts and assistant responses
+stay in the local chatbot process/browser response for the active turn and are
+not stored in `heec_events` by default.
 
 ### Append-only enforcement
 

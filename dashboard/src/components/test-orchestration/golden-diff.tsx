@@ -22,6 +22,13 @@ function scoreBody(result: Record<string, unknown>): Record<string, unknown> {
     : result;
 }
 
+function recordAt(value: Record<string, unknown>, key: string): Record<string, unknown> {
+  const child = value[key];
+  return child && typeof child === "object" && !Array.isArray(child)
+    ? (child as Record<string, unknown>)
+    : {};
+}
+
 function diff(expected: unknown, actual: unknown, path = "$", rows: DiffRow[] = []): DiffRow[] {
   if (Object.is(expected, actual)) return rows;
   if (
@@ -50,6 +57,8 @@ function diff(expected: unknown, actual: unknown, path = "$", rows: DiffRow[] = 
 export function GoldenDiff({ result, golden }: GoldenDiffProps) {
   const actual = scoreBody(result);
   const rows = golden ? diff(golden, actual) : [];
+  const bcu = recordAt(actual, "bcu_breakdown");
+  const context = recordAt(actual, "context_multiplier");
   return (
     <div className="rounded-lg border overflow-hidden">
       <div className="bg-gray-50 dark:bg-gray-900 px-4 py-2 border-b flex items-center justify-between">
@@ -69,6 +78,24 @@ export function GoldenDiff({ result, golden }: GoldenDiffProps) {
           ))}
         </div>
       )}
+      <div className="grid gap-3 border-b p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <p className="text-xs uppercase text-gray-500">Category multiplier</p>
+          <p className="font-medium">{String(actual["category_multiplier"] ?? "n/a")}</p>
+        </div>
+        <div>
+          <p className="text-xs uppercase text-gray-500">BCU components</p>
+          <p className="font-medium">{Object.keys(bcu).length}</p>
+        </div>
+        <div>
+          <p className="text-xs uppercase text-gray-500">Context multipliers</p>
+          <p className="font-medium">{Object.keys(context).length}</p>
+        </div>
+        <div>
+          <p className="text-xs uppercase text-gray-500">Confidence</p>
+          <p className="font-medium">{String(actual["confidence_band"] ?? "n/a")}</p>
+        </div>
+      </div>
       <pre className="p-4 text-xs font-mono overflow-auto max-h-96 bg-white dark:bg-gray-950">
         {JSON.stringify(result, null, 2)}
       </pre>

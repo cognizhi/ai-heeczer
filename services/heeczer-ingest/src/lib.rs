@@ -9,6 +9,11 @@
 //! - `GET  /v1/version`                       — engine + spec versions.
 //! - `POST /v1/events`                        — validate + score + persist a single event.
 //! - `POST /v1/events:batch`                  — batch ingest (up to 100 events).
+//! - `GET  /v1/events`                        — list recent events with latest score.
+//! - `GET  /v1/dashboard/summary`             — dashboard aggregate summary.
+//! - `GET  /v1/queue/health`                  — queue/direct-ingest health snapshot.
+//! - `GET  /v1/admin/state`                   — local admin state and audit rows.
+//! - `PATCH /v1/admin/workspace`              — guarded local workspace settings update.
 //! - `GET  /v1/events/{event_id}`             — fetch stored event.
 //! - `GET  /v1/events/{event_id}/scores`      — list score versions for an event.
 //! - `POST /v1/events/{event_id}/rescore`     — explicit re-score; inserts new score row.
@@ -32,7 +37,7 @@ pub use state::{AppState, Features};
 
 use axum::http::{HeaderValue, Request, Response, StatusCode};
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use axum_prometheus::metrics_exporter_prometheus::PrometheusHandle;
 use axum_prometheus::PrometheusMetricLayer;
@@ -92,6 +97,14 @@ pub fn build_router(state: AppState) -> Router {
     let (prometheus_layer, metric_handle) = prometheus_pair();
     let protected = Router::new()
         .route("/v1/events", post(handlers::ingest_event))
+        .route("/v1/events", get(handlers::list_events))
+        .route("/v1/dashboard/summary", get(handlers::dashboard_summary))
+        .route("/v1/queue/health", get(handlers::queue_health))
+        .route("/v1/admin/state", get(handlers::admin_state))
+        .route(
+            "/v1/admin/workspace",
+            patch(handlers::patch_admin_workspace),
+        )
         .route("/v1/events:batch", post(handlers::ingest_batch))
         .route(
             "/v1/events/{event_id}",
